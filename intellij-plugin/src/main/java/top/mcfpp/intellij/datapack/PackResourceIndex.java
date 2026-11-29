@@ -38,14 +38,15 @@ public final class PackResourceIndex {
             if (config != null) {
                 PsiFile psi = PsiManager.getInstance(file.getProject()).findFile(config);
                 if (psi == null) return null;
+                var dependencies = file.getProject().getService(McfppPackDependencyService.class);
                 return CachedValuesManager.getCachedValue(psi, () -> CachedValueProvider.Result.create(
-                        build(psi), PsiModificationTracker.MODIFICATION_COUNT, VirtualFileManager.VFS_STRUCTURE_MODIFICATIONS));
+                        build(psi, dependencies), PsiModificationTracker.MODIFICATION_COUNT, VirtualFileManager.VFS_STRUCTURE_MODIFICATIONS, dependencies));
             }
             dir = dir.getParent();
         }
         return null;
     }
-    private static PackResourceIndex build(PsiFile configFile) {
+    private static PackResourceIndex build(PsiFile configFile, McfppPackDependencyService dependencies) {
         ProjectConfiguration config;
         try { config = ProjectConfiguration.parse(Path.of(configFile.getVirtualFile().getPath()), configFile.getText()); }
         catch (RuntimeException ignored) { return null; }
@@ -85,7 +86,20 @@ public final class PackResourceIndex {
         index.generatedFunctions.add(new PackResources.Key("function", config.namespace() + ":tick"));
         index.generatedFunctions.add(new PackResources.Key("function", config.namespace() + ":init"));
         emitted.forEach(index.definitions::putIfAbsent);
+        index.addDependencies(dependencies.entries(config));
         return index;
+    }
+
+    private void addDependencies(List<McfppPackDependencyService.Entry> entries) {
+        var manager = PsiManager.getInstance(configFile.getProject());
+        var local = Set.copyOf(definitions.keySet());
+        for (var entry : entries) {
+            var target = entry.target();
+            if (!target.key().kind().startsWith("tag/") && (local.contains(target.key()) ||
+                    !target.bundle() && definitions.containsKey(target.key()))) continue;
+            var file = manager.findFile(entry.file());
+            if (file != null) add(new Target(target.key(), file, target.offset(), false));
+        }
     }
     private static String snake(String name) {
         var result = new StringBuilder();

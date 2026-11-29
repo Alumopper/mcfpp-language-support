@@ -35,6 +35,7 @@ data class MCFPPProjectConfig(
     val dataPath: Path = root.resolve("src/main/resources/data"),
     val assetsPath: Path = root.resolve("src/main/resources/assets"),
     val entrypoints: Map<String, String> = emptyMap(),
+    val packs: List<top.mcfpp.api.resources.VanillaPacks.Dependency> = emptyList(),
 )
 
 data class MCFPPProjectSnapshot(
@@ -220,6 +221,7 @@ class MCFPPProjectIndex {
         val path = uriToPath(uri)?.toAbsolutePath()?.normalize() ?: return false
         val indexedProjects = resourceIndexes.keys
         if (indexedProjects.any { path.startsWith(it.dataPath) || path.startsWith(it.assetsPath) }) return true
+        if (indexedProjects.any { project -> project.packs.any { path.startsWith(it.path()) } }) return true
         return workspaceRoots.any { workspaceRoot ->
             val root = workspaceRoot.toAbsolutePath().normalize()
             if (!path.startsWith(root)) {
@@ -295,7 +297,7 @@ class MCFPPProjectIndex {
         val nativeArtifacts = model?.artifactPaths("plugins").orEmpty()
         return MCFPPProjectConfig(configFile, config.root(), config.sourcePath(), config.namespace(),
             config.includes() + libraries, config.jars(), config.targetPath(), config.ignoreStdLib(), config.version(),
-            nativeArtifacts, config.dataPath(), config.assetsPath(), config.entrypoints())
+            nativeArtifacts, config.dataPath(), config.assetsPath(), config.entrypoints(), packs = config.packs())
     }
 
     private fun JsonObject.artifactPaths(key: String): List<Path> =

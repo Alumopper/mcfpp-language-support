@@ -3,6 +3,7 @@ package top.mcfpp.intellij.run;
 import com.google.gson.*;
 import com.intellij.util.execution.ParametersListUtil;
 import top.mcfpp.language.ProjectConfiguration;
+import top.mcfpp.api.resources.VanillaPacks;
 import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -62,7 +63,8 @@ final class McfppRenderSession implements AutoCloseable {
         try {
         Path directory=workspace.directory;
         Path pack=directory.resolve("pack");
-        copyTree(source,pack);
+        String version=metadata.get("version").getAsString();
+        if(!VanillaPacks.flatten(source,pack,VanillaPacks.Kind.DATAPACK,version)) copyTree(source,pack);
         Path wrapper=pack.resolve("data/mcfpp_render/function/entry.mcfunction");
         if(Files.exists(wrapper)) throw new IOException("Reserved render function already exists: mcfpp_render:entry");
         Files.createDirectories(wrapper.getParent());
@@ -79,9 +81,11 @@ final class McfppRenderSession implements AutoCloseable {
         Path resources=source.getParent().resolve(name+"-resources");
         if(!Files.isDirectory(resources)) resources=output.resolve(name+"-resources");
         if(Files.isRegularFile(resources.resolve("pack.mcmeta"))) {
-            Path copy=directory.resolve("resources"); copyTree(resources,copy); packs.add(copy);
+            Path copy=directory.resolve("resources");
+            if(!VanillaPacks.flatten(resources,copy,VanillaPacks.Kind.RESOURCEPACK,version)) copyTree(resources,copy);
+            packs.add(copy);
         }
-        return new McfppRenderSession(workspace,pack,metadata.get("version").getAsString(),test ? "MCFPPTest" : "MCFPPPreview",packs);
+        return new McfppRenderSession(workspace,pack,version,test ? "MCFPPTest" : "MCFPPPreview",packs);
         } catch(IOException | RuntimeException failure) {
             try { workspace.close(); } catch(IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;

@@ -18,7 +18,8 @@ public final class PackResourceAnnotator implements Annotator {
             holder.newAnnotation(HighlightSeverity.ERROR, "Missing " + ref.key().kind() + " resource: " + ref.key().id())
                     .range(new TextRange(ref.start(), ref.end())).create();
         var key = index.owner(file);
-        if (key != null && index.definitions.getOrDefault(key, java.util.List.of()).size() > 1 && file.getTextLength() > 0)
+        if (key != null && !key.kind().startsWith("tag/") &&
+                index.definitions.getOrDefault(key, java.util.List.of()).size() > 1 && file.getTextLength() > 0)
             holder.newAnnotation(HighlightSeverity.ERROR, "Conflicting resource ID: " + key.id())
                     .range(new TextRange(0, Math.min(file.getTextLength(), 1))).create();
         if (key != null && index.generatedFunctions.contains(key) && file.getTextLength() > 0) {

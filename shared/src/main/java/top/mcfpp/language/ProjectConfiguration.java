@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import org.tomlj.Toml;
 import org.tomlj.TomlArray;
 import org.tomlj.TomlTable;
+import top.mcfpp.api.resources.VanillaPacks;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,7 +14,8 @@ import java.util.*;
 /** The source of project paths and namespaces for both native IDEA features and LSP. */
 public record ProjectConfiguration(Path file, Path root, Path sourcePath, Path dataPath, Path targetPath,
         String namespace, String version, boolean mniEnabled, boolean ignoreStdLib,
-        List<Path> includes, List<Path> jars, Path assetsPath, Map<String, String> entrypoints, List<String> resourceOverrides) {
+        List<Path> includes, List<Path> jars, Path assetsPath, Map<String, String> entrypoints, List<String> resourceOverrides,
+        List<VanillaPacks.Dependency> packs) {
     public static Path find(Path location) {
         Path cursor = location.toAbsolutePath().normalize();
         if (!Files.isDirectory(cursor)) cursor = cursor.getParent();
@@ -52,7 +54,8 @@ public record ProjectConfiguration(Path file, Path root, Path sourcePath, Path d
                 paths(root, merge(values.get("include"), values.get("includes"))),
                 paths(root, merge(values.get("jar"), values.get("jars"))),
                 base.resolve(string(values, "assetsPath", "src/main/resources/assets")).normalize(),
-                entries(values.get("entrypoints")), strings(values.get("resourceOverrides")));
+                entries(values.get("entrypoints")), strings(values.get("resourceOverrides")),
+                VanillaPacks.dependencies(values.get("packs"), base));
     }
 
     public String namespaceFor(Path source) {

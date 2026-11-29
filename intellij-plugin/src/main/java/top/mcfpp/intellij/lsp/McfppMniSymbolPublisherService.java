@@ -48,6 +48,12 @@ public final class McfppMniSymbolPublisherService implements Disposable {
         if (javaPlugin == null || !javaPlugin.isEnabled()) return;
 
         var connection = project.getMessageBus().connect(this);
+        connection.subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES,
+                new com.intellij.openapi.vfs.newvfs.BulkFileListener() {
+                    @Override public void after(@NotNull java.util.List<? extends com.intellij.openapi.vfs.newvfs.events.VFileEvent> events) {
+                        publishProjectChanges(events);
+                    }
+                });
         connection.subscribe(PsiModificationTracker.TOPIC, (PsiModificationTracker.Listener) () -> {
             long current = currentJvmModificationCount();
             if (current != lastJvmModCount.get()) {
@@ -70,6 +76,23 @@ public final class McfppMniSymbolPublisherService implements Disposable {
             }
         }, this, true);
         DumbService.getInstance(project).runWhenSmart(() -> schedule(true));
+    }
+
+    private void publishProjectChanges(java.util.List<? extends com.intellij.openapi.vfs.newvfs.events.VFileEvent> events) {
+        if (project.isDisposed()) return;
+        var packs = project.getService(top.mcfpp.intellij.datapack.McfppPackDependencyService.class);
+        var changes = events.stream().map(event -> event.getPath().replace('\\', '/'))
+                .filter(packs::watches)
+                .map(path -> new org.eclipse.lsp4j.FileEvent(java.nio.file.Path.of(path).toUri().toString(), org.eclipse.lsp4j.FileChangeType.Changed))
+                .toList();
+        if (changes.isEmpty()) return;
+        var notification = new org.eclipse.lsp4j.DidChangeWatchedFilesParams(changes);
+        for (var server : LspServerManager.getInstance(project).getServersForProvider(McfppLspIntegrationProvider.class)) {
+            if (server.getState() == LspServerState.Running) server.sendNotification(remote -> {
+                remote.getWorkspaceService().didChangeWatchedFiles(notification);
+                return Unit.INSTANCE;
+            });
+        }
     }
 
     private long currentJvmModificationCount() {

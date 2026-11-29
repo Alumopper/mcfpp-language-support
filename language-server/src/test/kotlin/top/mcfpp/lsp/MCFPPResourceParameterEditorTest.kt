@@ -7,6 +7,9 @@ import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteExisting
 import kotlin.io.path.writeText
@@ -88,5 +91,56 @@ class MCFPPResourceParameterEditorTest {
         index.refresh(mapOf(uri to source))
         assertTrue(navigation.definition(DefinitionParams(document, position("demo:check", 6)), analysis).left.isEmpty())
         assertTrue(diagnostics.collectDiagnostics(analysis).any { it.message.contains("demo:check") })
+    }
+
+    @Test fun `annotated arguments navigate to active archives and refresh when the archive changes`() {
+        root.resolve("mcfpp.toml").writeText("""
+            schema = 1
+            namespace = "demo"
+            version = "26.3"
+            stdLib = false
+            [[packs]]
+            id = "external"
+            kind = "datapack"
+            path = "pack.zip"
+            bundle = false
+        """.trimIndent())
+        val zip = root.resolve("pack.zip")
+        fun archive(id: String) = ZipOutputStream(Files.newOutputStream(zip)).use { out ->
+            for ((name, text) in mapOf(
+                "pack.mcmeta" to """{"pack":{"min_format":[121,0],"max_format":[121,0]},"overlays":{"entries":[{"directory":"active","min_format":[121,0],"max_format":[121,0]}]}}""",
+                "active/data/vendor/function/$id.mcfunction" to "say $id"
+            )) {
+                out.putNextEntry(ZipEntry(name))
+                out.write(text.encodeToByteArray())
+                out.closeEntry()
+            }
+        }
+        archive("test")
+        val source = """func use(@Resource("function") id: string) {}
+            |func main() { use("vendor:test") }
+        """.trimMargin()
+        val uri = root.resolve("src/main/mcfpp/main.mcfpp").toUri().toString()
+        val analysis = MCFPPDocumentIndex.analyze(uri, source, "26.3")
+        val index = MCFPPProjectIndex().apply {
+            setWorkspaceRoots(listOf(root.toUri().toString()))
+            refresh(mapOf(uri to source))
+        }
+        val workspace = MCFPPWorkspaceView(index) { mapOf(uri to analysis) }
+        val document = TextDocumentIdentifier(uri)
+        val position = offsetToPosition(source, source.indexOf("vendor:test") + "vendor:".length)
+        val handler = MCFPPNavigationHandler(workspace)
+        val completion = MCFPPCompletionHandler(workspace)
+        val definition = DefinitionParams(document, position)
+        val target = Path.of(java.net.URI.create(handler.definition(definition, analysis, true).right.single().targetUri))
+        assertEquals("say test", Files.readString(target))
+        assertTrue(target.startsWith(root.resolve(".mcfpp/pack-sources")))
+        assertTrue(completion.completion(CompletionParams(document, position), analysis).left.any { it.label == "vendor:test" })
+
+        archive("updated")
+        assertTrue(index.isRelevantWorkspaceChange(zip.toUri().toString()))
+        index.refresh(mapOf(uri to source))
+        assertTrue(handler.definition(definition, analysis, true).left.isEmpty())
+        assertTrue(completion.completion(CompletionParams(document, position), analysis).left.any { it.label == "vendor:updated" })
     }
 }

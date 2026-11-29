@@ -4,9 +4,14 @@ import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.psi.*;
 import com.intellij.psi.search.searches.ReferencesSearch;
 import com.intellij.psi.util.PsiTreeUtil;
+import com.intellij.testFramework.PlatformTestUtil;
 import top.mcfpp.intellij.lang.McfppNamedElement;
 import top.mcfpp.intellij.mni.McfppJavaFixtureTestCase;
 import java.util.Arrays;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public final class PackResourceIntegrationTest extends McfppJavaFixtureTestCase {
     private PsiFile config;
@@ -27,6 +32,52 @@ public final class PackResourceIntegrationTest extends McfppJavaFixtureTestCase 
     private PsiFile callback() { return myFixture.addFileToProject("src/main/mcfpp/main.mcfpp", "func handleUse() {}\n"); }
     private PsiReference reference(PsiFile file, String text) {
         var ref = file.findReferenceAt(file.getText().indexOf(text) + 2); assertNotNull(file.getName() + ": " + text, ref); return ref;
+    }
+
+    public void testResourceCompletionNavigatesToAnArchivedDependency() throws Exception {
+        Path root = com.intellij.openapi.util.io.FileUtil.createTempDirectory("mcfpp-pack-navigation", null, true).toPath();
+        Path archive = root.resolve("vendor.zip");
+        try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+            zip.putNextEntry(new ZipEntry("pack.mcmeta"));
+            zip.write("""
+                    {"pack":{"min_format":[121,0],"max_format":[121,0]}}
+                    """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("data/vendor/function/imported.mcfunction"));
+            zip.write("say from dependency\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        Files.writeString(root.resolve("mcfpp.toml"), """
+                schema = 1
+                namespace = "demo"
+                version = "26.3"
+                sourcePath = "."
+                [[packs]]
+                id = "vendor"
+                kind = "datapack"
+                path = "vendor.zip"
+                """);
+        Path caller = root.resolve("caller.mcfpp");
+        Files.writeString(caller, "func caller() {\n/function vendor:imported\n}\n");
+        var fs = com.intellij.openapi.vfs.LocalFileSystem.getInstance();
+        assertNotNull(fs.refreshAndFindFileByNioFile(root.resolve("mcfpp.toml")));
+        var source = fs.refreshAndFindFileByNioFile(caller);
+        assertNotNull(source);
+        var file = PsiManager.getInstance(getProject()).findFile(source);
+        assertNotNull(file);
+        var key = new top.mcfpp.api.resources.PackResources.Key("function", "vendor:imported");
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (!PackResourceIndex.forFile(file).definitions.containsKey(key) && System.nanoTime() < deadline) {
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            Thread.sleep(20);
+        }
+        var resolved = reference(file, "vendor:imported").resolve();
+        assertInstanceOf(resolved, PsiFile.class);
+        assertEquals("say from dependency\n", resolved.getText());
+        myFixture.configureFromExistingVirtualFile(source);
+        myFixture.getEditor().getCaretModel().moveToOffset(file.getText().indexOf("vendor:") + "vendor:".length());
+        var items = myFixture.completeBasic();
+        if (items != null) assertTrue(Arrays.stream(items).anyMatch(item -> item.getLookupString().equals("vendor:imported")));
     }
     public void testCommandsAndJsonNavigateAcrossLanguagesAndResourceKinds() {
         var function = raw(); var callback = callback();

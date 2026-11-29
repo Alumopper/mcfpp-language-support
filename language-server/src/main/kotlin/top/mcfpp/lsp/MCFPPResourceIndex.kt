@@ -4,6 +4,7 @@ import org.eclipse.lsp4j.Location
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.Range
 import top.mcfpp.api.resources.PackResources
+import top.mcfpp.language.DependencyResources
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isDirectory
@@ -37,6 +38,15 @@ internal class MCFPPResourceIndex private constructor(val targets: Map<PackResou
             }
             scan(project.dataPath, false)
             scan(project.assetsPath, true)
+            val localKeys = definitions.keys.toSet()
+            val dependencies = DependencyResources.scan(project.packs, project.targetVersion, project.root) { }
+            for (target in dependencies) {
+                if (target.key() in localKeys && !target.key().kind().startsWith("tag/")) continue
+                val file = target.file()
+                val position = if (target.offset() == 0) Position(0, 0)
+                    else runCatching { offsetToPosition(file.readText(), target.offset()) }.getOrDefault(Position(0, 0))
+                put(target.key(), file, position)
+            }
             return MCFPPResourceIndex(definitions)
         }
     }

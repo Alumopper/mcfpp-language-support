@@ -121,9 +121,11 @@ final class McfppExecutionProcessHandler extends ProcessHandler implements Dispo
         var metadata=McfppRenderSession.read(index);
         String function=McfppRenderSession.resolveEntry(metadata,configuration.runFunction.trim());
         Path outputs=Files.createTempFile("mcfpp-run-output-",".jsonl");
-        try {
-            var args=java.util.List.of("run","--version",metadata.get("version").getAsString(),
-                "--pack",metadata.get("pack").getAsString(),"--load","--outputs-file",outputs.toString(),
+        String version=metadata.get("version").getAsString();
+        try (var pack=top.mcfpp.api.resources.VanillaPacks.flatCopy(Path.of(metadata.get("pack").getAsString()),
+                top.mcfpp.api.resources.VanillaPacks.Kind.DATAPACK,version)) {
+            var args=java.util.List.of("run","--version",version,
+                "--pack",pack.path().toString(),"--load","--outputs-file",outputs.toString(),
                 "--command","data modify storage mcfpp:system stack_frame prepend value {}",
                 "--command","function "+function,
                 "--command","data remove storage mcfpp:system stack_frame[0]","--strict");
