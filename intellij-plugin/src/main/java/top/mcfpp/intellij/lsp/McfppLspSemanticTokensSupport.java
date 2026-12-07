@@ -21,6 +21,7 @@ final class McfppLspSemanticTokensSupport extends LspSemanticTokensSupport {
     public @NotNull List<String> getTokenTypes() {
         var types = new ArrayList<>(super.getTokenTypes());
         types.add("mniFunction");
+        types.add("smartCast");
         return List.copyOf(types);
     }
 
@@ -28,6 +29,7 @@ final class McfppLspSemanticTokensSupport extends LspSemanticTokensSupport {
     public @Nullable TextAttributesKey getTextAttributesKey(@NotNull String type, @NotNull List<String> modifiers) {
         return switch (type) {
             case "mniFunction" -> McfppSyntaxHighlighter.MNI_FUNCTION;
+            case "smartCast" -> McfppSyntaxHighlighter.SMART_CAST;
             case "macro" -> McfppSyntaxHighlighter.MACRO_FUNCTION;
             case "function", "method" -> modifiers.contains("declaration")
                     ? McfppSyntaxHighlighter.FUNCTION_DECLARATION : McfppSyntaxHighlighter.FUNCTION_CALL;

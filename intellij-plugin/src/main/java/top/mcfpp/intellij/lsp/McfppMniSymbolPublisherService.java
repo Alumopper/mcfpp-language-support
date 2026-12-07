@@ -79,10 +79,13 @@ public final class McfppMniSymbolPublisherService implements Disposable {
     }
 
     private void publishProjectChanges(java.util.List<? extends com.intellij.openapi.vfs.newvfs.events.VFileEvent> events) {
-        if (project.isDisposed()) return;
+        String root = project.getBasePath();
+        if (root == null || project.isDisposed()) return;
+        String prefix = root.replace('\\', '/') + "/";
         var packs = project.getService(top.mcfpp.intellij.datapack.McfppPackDependencyService.class);
         var changes = events.stream().map(event -> event.getPath().replace('\\', '/'))
-                .filter(packs::watches)
+                .filter(path -> path.startsWith(prefix) && (path.endsWith("/.mcfpp/annotations.json") ||
+                        path.endsWith("/.mcfpp/ide-model.json")) || packs.watches(path))
                 .map(path -> new org.eclipse.lsp4j.FileEvent(java.nio.file.Path.of(path).toUri().toString(), org.eclipse.lsp4j.FileChangeType.Changed))
                 .toList();
         if (changes.isEmpty()) return;

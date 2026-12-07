@@ -2,6 +2,7 @@ package top.mcfpp.lsp
 
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.SymbolKind
+import top.mcfpp.language.ProjectConfiguration
 import java.util.concurrent.ConcurrentHashMap
 
 private data class MacroSignatureKey(
@@ -36,29 +37,42 @@ internal class MCFPPWorkspaceView(
 ) {
     val calls = MCFPPCallQueries(this)
     val resources = MCFPPResourceQueries(this, projectIndex)
+    val annotations = MCFPPAnnotationQueries(this, projectIndex)
 
     fun namespaceForUri(uri: String): String? = projectIndex.namespaceForUri(uri)
     class SymbolCaches {
         @Volatile var workspace: List<MCFPPSymbol>? = null
         @Volatile private var macroSignatures: Map<MacroSignatureKey, MCFPPSymbol>? = null
-        @Volatile private var enumMemberNames: Set<String>? = null
+        private val enumOwners by lazy { workspace.orEmpty().filter { it.kind == SymbolKind.Enum }.groupBy { it.name } }
+        private val enumMembersByName by lazy { workspace.orEmpty().filter { it.kind == SymbolKind.EnumMember }.groupBy { it.name } }
+        private val enumMembersByOwner by lazy {
+            enumMembersByName.values.flatten().groupBy { Triple(it.uri, it.namespaceName, it.containerName) }
+        }
         private val documents = ConcurrentHashMap<String, DocumentCaches>()
+        private val completionFragments = ConcurrentHashMap<String, DocumentCaches>()
+        val projectDeclarations = ConcurrentHashMap<MCFPPProjectConfig, List<MCFPPSymbol>>()
         val resourceFunctions = ConcurrentHashMap<MCFPPProjectConfig, Map<String, List<org.eclipse.lsp4j.Location>>>()
 
         fun forDocument(analysis: MCFPPDocumentAnalysis): DocumentCaches =
-            documents.compute(analysis.uri) { _, cached ->
+            (if (analysis.isCompletionFragment) completionFragments else documents).compute(analysis.uri) { _, cached ->
                 cached?.takeIf { it.analysis === analysis } ?: DocumentCaches(analysis)
             }!!
 
         fun evictDocument(uri: String) {
             documents.remove(uri)
+            completionFragments.remove(uri)
         }
 
         fun isMacroSignature(symbol: MCFPPSymbol): Boolean = macroSignatures().contains(macroSignatureKey(symbol))
 
         fun macro(symbol: MCFPPSymbol): MCFPPSymbol? = macroSignatures()[macroSignatureKey(symbol)]
 
-        fun hasEnumMember(name: String): Boolean = name in enumMemberNames()
+        fun hasEnumMember(name: String): Boolean = name in enumMembersByName
+
+        fun enumDeclarations(name: String): List<MCFPPSymbol> = enumOwners[name].orEmpty()
+
+        fun enumMembers(owner: MCFPPSymbol): List<MCFPPSymbol> =
+            enumMembersByOwner[Triple(owner.uri, owner.namespaceName, owner.name)].orEmpty()
 
         private fun macroSignatures(): Map<MacroSignatureKey, MCFPPSymbol> {
             macroSignatures?.let { return it }
@@ -68,21 +82,19 @@ internal class MCFPPWorkspaceView(
             }
         }
 
-        private fun enumMemberNames(): Set<String> {
-            enumMemberNames?.let { return it }
-            return synchronized(this) {
-                enumMemberNames ?: workspace.orEmpty().asSequence().filter { it.kind == SymbolKind.EnumMember }
-                    .map { it.name }.toSet().also { enumMemberNames = it }
-            }
-        }
-
     }
 
     class DocumentCaches(val analysis: MCFPPDocumentAnalysis) {
+        val annotations by lazy { top.mcfpp.language.AnnotationSyntax.fromTree(analysis.analysisText, analysis.compilationUnit) }
         @Volatile var visible: List<MCFPPSymbol>? = null
+        @Volatile var implicitNamespaces: Set<String>? = null
         @Volatile var semanticTokens: List<SemanticTokenEntry>? = null
+        @Volatile internal var narrowing: MCFPPNarrowing? = null
         val members = ConcurrentHashMap<String, List<MCFPPSymbol>>()
+        val references = ConcurrentHashMap<MCFPPReferenceOccurrence, ReferenceResolution>()
     }
+
+    data class ReferenceResolution(val target: MCFPPSymbol?)
 
     @Volatile var symbolCaches = SymbolCaches()
         private set
@@ -103,10 +115,10 @@ internal class MCFPPWorkspaceView(
     }
 
     fun allAnalyses(): Map<String, MCFPPDocumentAnalysis> {
-        return linkedMapOf<String, MCFPPDocumentAnalysis>().apply {
-            putAll(projectIndex.snapshot().fileAnalyses)
-            putAll(openAnalyses())
-        }
+        val byFile = linkedMapOf<Any, MCFPPDocumentAnalysis>()
+        projectIndex.snapshot().fileAnalyses.values.forEach { byFile[it.physicalFile ?: it.uri] = it }
+        openAnalyses().values.forEach { byFile[it.physicalFile ?: it.uri] = it }
+        return byFile.values.associateBy { it.uri }
     }
 
     private fun cachedWorkspaceSymbols(): List<MCFPPSymbol> {
@@ -163,13 +175,34 @@ internal class MCFPPWorkspaceView(
         }
     }
 
+    fun enumDeclarations(name: String): List<MCFPPSymbol> = enumSymbols { it.enumDeclarations(name) }
+
+    fun enumMembers(owner: MCFPPSymbol): List<MCFPPSymbol> = enumSymbols { it.enumMembers(owner) }
+
+    private fun enumSymbols(select: (SymbolCaches) -> List<MCFPPSymbol>): List<MCFPPSymbol> {
+        while (true) {
+            val caches = symbolCaches
+            cachedWorkspaceSymbols()
+            if (caches === symbolCaches) return select(caches)
+        }
+    }
+
+    fun declarationsForDocument(analysis: MCFPPDocumentAnalysis): List<MCFPPSymbol> {
+        val project = projectIndex.sourceProject(analysis.uri) ?: return workspaceSymbols()
+        return symbolCaches.projectDeclarations.computeIfAbsent(project) {
+            val declarations = workspaceSymbols()
+            val schemas = projectIndex.entitySchemasForUri(analysis.uri) ?: return@computeIfAbsent declarations
+            declarations.filterNot(MCFPPSymbol::isEntitySchemaSymbol) + schemas
+        }
+    }
+
     fun visibleGlobalSymbolsForDocument(analysis: MCFPPDocumentAnalysis): List<MCFPPSymbol> {
         val cache = symbolCaches.forDocument(analysis)
         cache.visible?.let { return it }
         val exactImports = analysis.imports.filter { it.importedName != "*" }
         val wildcardNamespaces = analysis.imports.filter { it.importedName == "*" }.map { it.namespace }.toSet()
         val currentNamespace = analysis.namespaceName ?: projectIndex.namespaceForUri(analysis.uri)
-        return workspaceSymbols().filter { symbol ->
+        return declarationsForDocument(analysis).filter { symbol ->
             if (symbol.isStdlib || symbol.uri == analysis.uri) {
                 return@filter true
             }
@@ -236,8 +269,14 @@ internal class MCFPPWorkspaceView(
         return analysis.scopeDepth(scope)
     }
 
-    fun resolveGlobalSymbol(analysis: MCFPPDocumentAnalysis, name: String, position: Position): MCFPPSymbol? {
-        resolveQualifiedGlobalSymbol(analysis, name, position)?.let { return it }
+    fun resolveGlobalSymbol(analysis: MCFPPDocumentAnalysis, name: String, position: Position,
+                            namespaceQualifier: String? = null): MCFPPSymbol? {
+        if (namespaceQualifier != null) {
+            val namespace = resolveNamespaceQualifier(analysis, namespaceQualifier)
+            return declarationsForDocument(analysis).firstOrNull {
+                it.topLevel && it.namespaceName == namespace && it.name == name
+            }
+        }
         val currentTypeName = analysis.innermostTypeScope(position)?.name
         val aliasedImport = analysis.imports.firstOrNull { it.alias == name }
         if (aliasedImport != null) {
@@ -261,28 +300,13 @@ internal class MCFPPWorkspaceView(
             )
     }
 
-    fun resolveQualifiedGlobalSymbol(
-        analysis: MCFPPDocumentAnalysis,
-        name: String,
-        position: Position
-    ): MCFPPSymbol? {
-        val wordStart = analysis.wordRange(position)?.start ?: position
-        val namespace = namespaceQualifierBefore(analysis, wordStart)
-            ?.let { resolveNamespaceQualifier(analysis, it) }
-            ?: return null
-        return workspaceSymbols()
-            .asSequence()
-            .filter { it.topLevel && it.namespaceName == namespace && it.name == name }
-            .maxWithOrNull(compareBy<MCFPPSymbol>({ it.range.start.line }, { it.range.start.character }))
-    }
-
-    private fun isAccessibleByOriginalName(analysis: MCFPPDocumentAnalysis, symbol: MCFPPSymbol): Boolean {
-        if (symbol.isStdlib || symbol.uri == analysis.uri) {
+    fun isAccessibleByOriginalName(analysis: MCFPPDocumentAnalysis, symbol: MCFPPSymbol): Boolean {
+        if (symbol.uri == analysis.uri) {
             return true
         }
         val namespace = symbol.namespaceName ?: projectIndex.namespaceForUri(symbol.uri) ?: return false
         val currentNamespace = analysis.namespaceName ?: projectIndex.namespaceForUri(analysis.uri)
-        if (namespace == currentNamespace) {
+        if (namespace == currentNamespace || symbol.isStdlib && namespace in implicitNamespaces(analysis)) {
             return true
         }
         if (analysis.imports.any { it.namespace == namespace && it.importedName == "*" && it.alias == null }) {
@@ -291,6 +315,12 @@ internal class MCFPPWorkspaceView(
         return analysis.imports.any {
             it.namespace == namespace && it.importedName == symbol.name && it.alias == null
         }
+    }
+
+    private fun implicitNamespaces(analysis: MCFPPDocumentAnalysis): Set<String> {
+        val cache = symbolCaches.forDocument(analysis)
+        return cache.implicitNamespaces ?: (projectIndex.sourceProject(analysis.uri)?.implicitNamespaces
+            ?: ProjectConfiguration.DEFAULT_IMPLICIT_NAMESPACES).toSet().also { cache.implicitNamespaces = it }
     }
 
     private fun isGlobalSymbolVisibleAt(symbol: MCFPPSymbol, currentTypeName: String?): Boolean {
@@ -311,20 +341,27 @@ internal class MCFPPWorkspaceView(
         }
     }
 
-    fun namespaceQualifierBefore(analysis: MCFPPDocumentAnalysis, position: Position): String? {
+    data class NamespacePrefix(val spelling: String, val start: Int)
+
+    fun namespaceQualifierBefore(analysis: MCFPPDocumentAnalysis, position: Position, typeContext: Boolean = false): NamespacePrefix? {
         val line = analysis.line(position.line)
         val prefix = line.substring(0, position.character.coerceIn(0, line.length))
         val match = NAMESPACE_QUALIFIER_AT_CURSOR.find(prefix) ?: return null
-        val beforeQualifier = prefix.substring(0, match.range.first).trimEnd()
-        if (VARIABLE_PREFIX_AT_CURSOR.containsMatchIn(beforeQualifier) ||
-            beforeQualifier.lastOrNull() in setOf('(', '<', ',')) {
-            return null
+        val beforeQualifier = prefix.substring(0, match.range.first)
+        if (VARIABLE_PREFIX_AT_CURSOR.containsMatchIn(beforeQualifier)) return null
+        val qualifier = match.groupValues[1]
+        if (beforeQualifier.trimEnd().lastOrNull() in setOf('(', '<', ',')) {
+            if (!typeContext) return null
+            val namespace = resolveNamespaceQualifier(analysis, qualifier)
+            if (!top.mcfpp.language.CompletionScope.isTypeArgumentOrCast(beforeQualifier) &&
+                declarationsForDocument(analysis).none { it.topLevel && it.namespaceName == namespace }) return null
         }
-        return match.groupValues[1]
+        return NamespacePrefix(qualifier, match.range.first)
     }
 
     fun resolveImportedTypeName(analysis: MCFPPDocumentAnalysis, typeName: String): String? {
-        if (typeName.any { it in "({<" }) return typeName
+        if (typeName.any { it in "({<" } || MCFPPLiteralTypes.enumMember(typeName) != null ||
+            MCFPPLiteralTypes.scalar(typeName) != null) return typeName
         val normalized = normalizeTypeName(typeName) ?: return null
         val imported = analysis.imports.firstOrNull { candidate ->
             candidate.importedName != "*" && candidate.alias == normalized

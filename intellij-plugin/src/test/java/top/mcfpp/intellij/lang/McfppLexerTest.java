@@ -11,6 +11,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class McfppLexerTest {
     @Test
+    void escapedIdentifiersKeepTheirSourceRangesAndRecoverAtTheNextLine() {
+        String source = "var `data`: int\nvar `a.b: // \" field`: int\nvar `unfinished\nvar after: int";
+        List<Token> tokens = tokens(source);
+        assertEquals(McfppTokenTypes.IDENTIFIER, typeOf(tokens, "`data`"));
+        assertEquals(McfppTokenTypes.IDENTIFIER, typeOf(tokens, "`a.b: // \" field`"));
+        assertEquals(McfppTokenTypes.BAD_CHARACTER, typeOf(tokens, "`unfinished"));
+        assertEquals(McfppTokenTypes.IDENTIFIER, typeOf(tokens, "after"));
+        assertEquals("`data`", McfppNames.spelling("data"));
+        assertEquals("a.b: // \" field", McfppNames.canonical("`a.b: // \" field`"));
+    }
+
+    @Test
     void lexesNestedInterpolationAndRestartsInsideExpressions() {
         String source = "\"prefix ${echo({key: \"${value}\"})} suffix\"";
         List<Token> tokens = tokens(source);

@@ -4,7 +4,7 @@ import org.eclipse.lsp4j.Position
 import top.mcfpp.language.TemplateLiterals
 
 internal fun MCFPPWorkspaceView.templateSchema(analysis: MCFPPDocumentAnalysis): MCFPPTemplateLiterals = MCFPPTemplateLiterals(
-    workspaceSymbols(),
+    declarationsForDocument(analysis),
     { type ->
         if (':' in type) resolveNamespaceQualifier(analysis, type.substringBeforeLast(':')) + ":" + type.substringAfterLast(':')
         else {
@@ -61,8 +61,13 @@ internal fun MCFPPWorkspaceView.templateContext(analysis: MCFPPDocumentAnalysis)
         }
         override fun valueType(expression: String, offset: Int): String? = checker.expressionType(expression, offset)
             ?: calls.inferArgumentType(analysis, expression, offsetToPosition(analysis.text, offset))
+        override fun valueType(expression: String, offset: Int, expected: String): String? =
+            checker.expressionType(expression, offset, expected)
+                ?: calls.inferArgumentType(analysis, expression, offsetToPosition(analysis.text, offset))
         override fun isAssignable(expected: String, actual: String): Boolean =
             if (actual == "null") false else checker.isAssignable(expected, actual)
+        override fun diagnosticType(expected: String, actual: String): String =
+            MCFPPLiteralTypes.diagnosticType(expected, actual)
     }
     return TemplateLiterals(analysis.analysisText, resolver) to schema
 }
@@ -77,10 +82,15 @@ internal fun MCFPPWorkspaceView.typeChecker(document: MCFPPDocumentAnalysis, con
         resolveMemberSymbol = { ownerType, name, position ->
             val receiver = document.receiverBefore(position)
             (if (receiver != null) receiverMembers(document, receiver, ownerType, position)
-                else accessibleMemberSymbolsForType(document, ownerType, position)).firstOrNull { it.name == name }
+                else accessibleMemberSymbolsForType(document, ownerType, position)).firstOrNull {
+                    it.name == name && it.isValueMemberOn(ownerType)
+                }
         },
         resolveImportedType = { typeName -> resolveImportedTypeName(document, typeName) ?: typeName },
-        contextualLiteralType = contextualLiteralType
+        resolveEnumMember = { typeName -> enumMemberDeclaration(document, typeName) },
+        resolveEnumDeclaration = { typeName -> enumDeclaration(document, typeName) },
+        contextualLiteralType = contextualLiteralType,
+        narrowing = narrowing(document),
     )
 
 internal fun MCFPPWorkspaceView.templateFieldAt(analysis: MCFPPDocumentAnalysis, position: Position): MCFPPSymbol? {

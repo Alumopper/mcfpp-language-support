@@ -29,8 +29,13 @@ final class McfppSymbolReference extends PsiPolyVariantReferenceBase<PsiElement>
     }
 
     @Override
+    public @NotNull String getCanonicalText() {
+        return McfppNames.canonical(myElement.getText());
+    }
+
+    @Override
     public PsiElement handleElementRename(@NotNull String newElementName) {
-        if (!McfppNames.isIdentifier(newElementName)) return myElement;
+        if (!McfppNames.isRepresentable(newElementName)) return myElement;
         return myElement.replace(McfppElementFactory.createIdentifier(myElement.getProject(), newElementName));
     }
 }

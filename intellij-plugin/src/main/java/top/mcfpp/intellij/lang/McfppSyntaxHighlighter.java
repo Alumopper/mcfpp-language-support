@@ -6,7 +6,10 @@ import com.intellij.openapi.editor.HighlighterColors;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.fileTypes.SyntaxHighlighterBase;
 import com.intellij.psi.tree.IElementType;
+import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.ui.JBColor;
 import org.jetbrains.annotations.NotNull;
+import java.awt.Font;
 
 import static com.intellij.openapi.editor.colors.TextAttributesKey.createTextAttributesKey;
 
@@ -73,6 +76,8 @@ public final class McfppSyntaxHighlighter extends SyntaxHighlighterBase {
             "MCFPP_TYPE_NAME", DefaultLanguageHighlighterColors.CLASS_NAME);
     public static final TextAttributesKey VARIABLE = createTextAttributesKey(
             "MCFPP_VARIABLE", DefaultLanguageHighlighterColors.LOCAL_VARIABLE);
+    public static final TextAttributesKey SMART_CAST = createTextAttributesKey("MCFPP_SMART_CAST",
+            new TextAttributes(null, new JBColor(0xDDF2D4, 0x2C4933), null, null, Font.PLAIN));
     public static final TextAttributesKey PARAMETER = createTextAttributesKey(
             "MCFPP_PARAMETER", DefaultLanguageHighlighterColors.PARAMETER);
     public static final TextAttributesKey FIELD = createTextAttributesKey(

@@ -59,6 +59,54 @@ public final class McfppContextEditorTest extends BasePlatformTestCase {
         assertTrue(myFixture.getFile().getText(), myFixture.getFile().getText().contains("withEntityCtx { ctx ->"));
         assertFalse(myFixture.getFile().getText().contains("withEntityCtx()"));
     }
+    public void testFirstPassengerCompletionInsertsBothCallbacks() {
+        myFixture.configureByText(McfppFileType.INSTANCE, """
+            func main() {
+                @s.withEntityCtx { pool -> pool.tryFirstPassen<caret> }
+            }
+            """);
+        myFixture.completeBasic();
+        var text = myFixture.getFile().getText();
+        assertTrue(text, text.contains("tryFirstPassenger({ slot -> false }) { slot ->"));
+        assertEquals("false", myFixture.getEditor().getSelectionModel().getSelectedText());
+    }
+    public void testFirstPassengerTypesBothCallbackScopes() {
+        String source = """
+            func main() {
+                @s.withEntityCtx { pool ->
+                    pool.tryFirstPassenger({ probe -> probe.executor.hasTag("busy") }) { seat ->
+                        seat.executor.addTag("chosen")
+                    }
+                    pool.tryFirstPassenger({ it.executor.hasTag("busy") }, { other -> other.executor.addTag("chosen") })
+                }
+            }
+            """;
+        var model = McfppFileModel.parse(source);
+        for (String parameter : java.util.List.of("probe", "seat", "it", "other")) {
+            var symbol = model.visibleLocalSymbols(parameter, source.indexOf(parameter + ".executor")).getFirst();
+            assertEquals("RelationContext", McfppTypes.declaredType(symbol));
+        }
+        assertContainsElements(complete(source.replace("seat.executor", "seat.<caret>executor")), "executor", "onOrigin");
+    }
+    public void testNbtAddressMethodsCompleteAndResolveWithTheirStoredType() {
+        String destination = "nbtEntityRef<IntArray>(@s, \"Thrower\")";
+        assertContainsElements(complete("func main() { " + destination + ".<caret> }"), "copyFrom", "remove", "tryRead");
+        var scoreMembers = complete("func main() { scoreRef(\"count\", \"pool\").<caret> }");
+        assertFalse(scoreMembers.toString(), scoreMembers.contains("remove") || scoreMembers.contains("copyFrom"));
+        myFixture.configureByText(McfppFileType.INSTANCE, """
+            func main() {
+                nbtEntityRef<IntArray>(
+                    @s,
+                    "Thrower"
+                ).cop<caret>yFrom(nbtStorageRef<IntArray>("pool:input", "uuid"))
+            }
+            """);
+        var reference = myFixture.getFile().findReferenceAt(myFixture.getCaretOffset());
+        assertNotNull(reference);
+        assertNotNull(reference.resolve());
+        assertEquals("func copyFrom(source: NBTRef<IntArray>): void",
+                McfppSymbolResolver.findCallables(reference.getElement()).getFirst().signature());
+    }
     public void testNamedContextArgumentResolvesToTheCalleeDependency() {
         myFixture.configureByText(McfppFileType.INSTANCE, """
             context(space: PosContext) func probe() {}

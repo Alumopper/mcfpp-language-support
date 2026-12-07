@@ -22,6 +22,7 @@ import com.intellij.util.indexing.FileBasedIndex;
 import org.jetbrains.annotations.NotNull;
 import top.mcfpp.intellij.command.McfppCommandContext;
 import top.mcfpp.intellij.command.MinecraftCommandCompletionSupport;
+import top.mcfpp.language.ImportCompletionSite;
 import top.mcfpp.language.VersionPreprocessor;
 
 import javax.swing.Icon;
@@ -55,19 +56,19 @@ public final class McfppCompletionContributor extends CompletionContributor impl
         );
     }
 
-    private static void complete(CompletionParameters parameters, CompletionResultSet result) {
+    private static void complete(CompletionParameters parameters, CompletionResultSet initialResult) {
         PsiElement position = parameters.getPosition();
         if (!(position.getContainingFile() instanceof McfppFile file)) return;
 
         int offset = parameters.getOffset();
         PsiFile originalFile = parameters.getOriginalFile();
-        if (McfppDocumentationEditor.complete(originalFile, offset, result)) return;
+        if (McfppDocumentationEditor.complete(originalFile, offset, initialResult)) return;
         String originalSource = originalFile.getViewProvider().getContents().toString();
         if (top.mcfpp.intellij.mni.MniJavaTargetParser.completionAt(originalSource, offset).isPresent()) return;
         if (VersionPreprocessor.directivePrefixStart(originalSource, offset) >= 0) {
             for (String directive : List.of("if", "elif", "else", "endif")) {
                 String condition = directive.equals("if") || directive.equals("elif") ? " MC >= 26.3" : "";
-                result.addElement(LookupElementBuilder.create(directive)
+                initialResult.addElement(LookupElementBuilder.create(directive)
                         .withPresentableText("#" + directive + condition)
                         .withTypeText("Minecraft version", true)
                         .withInsertHandler((context, item) -> {
@@ -81,7 +82,7 @@ public final class McfppCompletionContributor extends CompletionContributor impl
         }
         McfppCommandContext commandContext = McfppCommandContext.at(originalSource, offset);
         if (commandContext != null) {
-            completeMinecraftCommand(position, result, commandContext, originalSource);
+            completeMinecraftCommand(position, initialResult, commandContext, originalSource);
             return;
         }
         // When the MCFPP LSP server is actively running, defer general MCFPP completions to LSP
@@ -89,26 +90,43 @@ public final class McfppCompletionContributor extends CompletionContributor impl
         if (McfppLspState.isRunning(file.getProject())) {
             return;
         }
+        var importSite = ImportCompletionSite.at(originalSource, offset);
+        if (importSite != null) {
+            completeImport(file, importSite, originalSource, offset, initialResult);
+            return;
+        }
+        if (McfppAnnotationEditor.complete(originalFile, offset, initialResult)) return;
+        String escapedPrefix = McfppNames.escapedPrefix(originalSource, offset);
+        CompletionResultSet result = escapedPrefix == null ? initialResult : initialResult.withPrefixMatcher(escapedPrefix);
         McfppFileModel model = McfppFileModels.get(originalFile instanceof McfppFile ? originalFile : file);
         if (McfppTemplateLiterals.complete(originalFile, offset, result)) return;
         McfppCompletionContext completionContext = McfppCompletionContext.create(parameters, result, model);
         Set<String> seen = new HashSet<>();
-        if (completionContext.kind() == McfppCompletionContext.Kind.MEMBER ||
-                completionContext.kind() == McfppCompletionContext.Kind.VALUE ||
-                completionContext.kind() == McfppCompletionContext.Kind.GLOBAL) {
-            int start = Math.max(0, offset - result.getPrefixMatcher().getPrefix().length());
-            int dot = start - 1;
-            while (dot >= 0 && Character.isWhitespace(originalSource.charAt(dot))) dot--;
-            String receiver = top.mcfpp.language.MemberExpressions.receiverBefore(originalSource, dot);
+        int start = Math.max(0, offset - result.getPrefixMatcher().getPrefix().length());
+        int dot = start - 1;
+        while (dot >= 0 && Character.isWhitespace(originalSource.charAt(dot))) dot--;
+        String receiver = McfppTypes.memberReceiver(originalFile, dot);
+        boolean valuePosition = completionContext.kind() == McfppCompletionContext.Kind.VALUE ||
+                completionContext.kind() == McfppCompletionContext.Kind.GLOBAL;
+        if (receiver == null && valuePosition) {
+            for (String literal : McfppTemplateLiterals.expectedLiteralValues(originalFile, start)) {
+                result.addElement(PrioritizedLookupElement.withPriority(
+                        LookupElementBuilder.create(literal), 650));
+            }
+        }
+        if (receiver != null || valuePosition) {
             var enumeration = McfppTemplateLiterals.enumAccess(originalFile, receiver, start);
             if (enumeration != null) {
-                if (enumeration.value()) top.mcfpp.language.EnumProperties.TYPES.forEach((name, type) ->
-                        result.addElement(LookupElementBuilder.create(name).withTypeText(type, true)
-                                .withTailText(" (read-only)", true).withIcon(icon(McfppSymbolKind.FIELD))));
+                if (enumeration.value()) for (var property : top.mcfpp.language.EnumProperties.types(
+                        McfppTemplateLiterals.enumDataType(enumeration)).entrySet()) {
+                    result.addElement(LookupElementBuilder.create(property.getKey()).withTypeText(property.getValue(), true)
+                            .withTailText(" (read-only)", true).withIcon(icon(McfppSymbolKind.FIELD)));
+                }
                 else for (var member : enumeration.members()) addSymbol(result, seen, member, member.name(), false, 600);
                 if (receiver != null) return;
             }
         }
+        String targetVersion = McfppNamespaceResolver.infer(originalFile).targetVersion();
         if (completionContext.kind() == McfppCompletionContext.Kind.GLOBAL) {
             int prefixStart = Math.min(offset, originalSource.length());
             while (prefixStart > 0 && Character.isUnicodeIdentifierPart(originalSource.charAt(prefixStart - 1))) prefixStart--;
@@ -120,10 +138,12 @@ public final class McfppCompletionContributor extends CompletionContributor impl
                 result.addElement(LookupElementBuilder.create(keyword).bold());
         } else if (completionContext.kind() == McfppCompletionContext.Kind.TYPE) {
             for (String type : List.of("int", "bool", "byte", "short", "long", "float", "double", "string",
-                    "entity", "selector", "text", "nbt", "any", "list", "map", "dict", "type", "vec",
-                    "void", "ByteArray", "IntArray", "LongArray", "ScoreRef", "NBTRef", "EntityRef")) {
+                    "entity", "selector", "text", "nbt", "any", "list", "map", "dict", "type",
+                    "void", "ByteArray", "IntArray", "LongArray", "ScoreRef", "NBTRef", "NBTView", "EntityRef")) {
                 result.addElement(LookupElementBuilder.create(type));
             }
+            for (String vector : top.mcfpp.language.VectorTypes.typeSuggestions(targetVersion))
+                result.addElement(LookupElementBuilder.create(vector));
         }
         if (completionContext.kind() == McfppCompletionContext.Kind.TYPE) {
             for (String type : top.mcfpp.language.EntityBuiltins.TYPES)
@@ -131,23 +151,30 @@ public final class McfppCompletionContributor extends CompletionContributor impl
             for (String type : top.mcfpp.language.ContextBuiltins.TYPES)
                 result.addElement(LookupElementBuilder.create(type).withTypeText("scoped context", true));
         }
-        if (completionContext.qualifier() == null)
+        if (completionContext.qualifier() == null && completionContext.parentSite() == null)
             result.addElement(LookupElementBuilder.create("UUID").withTypeText("four-int UUID value", true));
         if (completionContext.kind() == McfppCompletionContext.Kind.MEMBER) {
             String qualifier = completionContext.qualifier();
+            if (top.mcfpp.language.VectorTypes.parse(qualifier) != null &&
+                    top.mcfpp.language.VectorTypes.nativeOperations(targetVersion)) {
+                result.addElement(LookupElementBuilder.create("length").withTailText("()", true)
+                        .withTypeText("float", true).withInsertHandler(McfppCompletionInsertHandler.nativeMethod(false)));
+            }
             for (var field : McfppTemplateLiterals.memberFields(originalFile, qualifier, offset)) {
+                if (!McfppNames.isRepresentable(field.symbol().name())) continue;
                 if (!seen.add("template-field:" + field.symbol().name())) continue;
                 PsiElement target = McfppSymbolResolver.elementFor(field.file(), field.symbol());
-                var lookup = target == null ? LookupElementBuilder.create(field.symbol().name())
-                        : LookupElementBuilder.create(target, field.symbol().name());
-                result.addElement(lookup.withTypeText(field.type(), true).withIcon(icon(McfppSymbolKind.FIELD))
+                var lookup = target == null ? LookupElementBuilder.create(McfppNames.spelling(field.symbol().name()))
+                        : LookupElementBuilder.create(target, McfppNames.spelling(field.symbol().name()));
+                result.addElement(lookup.withLookupString(field.symbol().name()).withLookupString(escaped(field.symbol().name()))
+                        .withTypeText(field.type(), true).withIcon(icon(McfppSymbolKind.FIELD))
                         .withInsertHandler(McfppCompletionInsertHandler.projectSymbol(field.symbol(), false)));
             }
             String entityRef = top.mcfpp.language.EntityBuiltins.entityRefTemplate(qualifier);
             String builtinOwner = qualifier;
             if (entityRef != null) {
                 for (McfppSymbol symbol : entityMembers(model, entityRef)) {
-                    if (result.getPrefixMatcher().prefixMatches(symbol.name())) {
+                    if (prefixMatches(result, symbol.name())) {
                         addSymbol(result, seen, symbol, symbol.name(), false, 150);
                     }
                 }
@@ -155,15 +182,21 @@ public final class McfppCompletionContributor extends CompletionContributor impl
             } else if (McfppTypes.isEntityTemplate(model, qualifier)) {
                 result.addElement(LookupElementBuilder.create("summon")
                         .withTailText("(d: nbt): EntityRef<" + qualifier + ">", true)
-                        .withTypeText("entity template", true));
+                        .withTypeText("entity template", true)
+                        .withInsertHandler(McfppCompletionInsertHandler.nativeMethod(false)));
                 builtinOwner = null;
             }
             var builtinMembers = new java.util.ArrayList<>(top.mcfpp.language.EntityBuiltins.members(builtinOwner));
             builtinMembers.addAll(top.mcfpp.language.NbtBuiltins.members(builtinOwner));
             for (var member : builtinMembers) {
                 seen.add("builtin:" + member.name());
+                String typeText = member.writeType() == null ? member.type() : member.writeType();
+                if ("dat".equals(member.name())) {
+                    String address = McfppTemplateLiterals.entityDataType(originalFile, qualifier);
+                    if (address != null) typeText = address;
+                }
                 var lookup = LookupElementBuilder.create(member.name())
-                    .withTypeText(member.writeType() == null ? member.type() : member.writeType(), true)
+                    .withTypeText(typeText, true)
                     .withTailText(member.function() ? member.signature().substring(("func " + member.name()).length())
                         : member.name().equals("startInterpolation") ? " { set }"
                         : member.writeType() == null ? "" : " { get; set }", true);
@@ -174,23 +207,27 @@ public final class McfppCompletionContributor extends CompletionContributor impl
             }
         }
 
-        String referenceType = completionContext.qualifier() == null ? "" : completionContext.qualifier().split("<", 2)[0];
-        if (completionContext.kind() == McfppCompletionContext.Kind.MEMBER &&
-                Set.of("ScoreRef", "NBTRef").contains(referenceType)) {
-            String valueType = "ScoreRef".equals(completionContext.qualifier()) ? "int" : "T";
-            result.addElement(LookupElementBuilder.create("tryRead")
-                    .withTailText(" { value -> ... }", true).withTypeText("bool; synchronous " + valueType + " snapshot", true));
-            result.addElement(LookupElementBuilder.create("set")
-                    .withTailText("(value: " + valueType + ")", true).withTypeText("void; writes the target", true));
+        if (completionContext.kind() == McfppCompletionContext.Kind.MEMBER) {
+            String receiverArgument = McfppTypes.nbtArgument(completionContext.qualifier());
+            for (var member : McfppAddressMembers.members(completionContext.qualifier())) {
+                var lookup = LookupElementBuilder.create(member.name())
+                        .withTailText(member.genericParameters() + "(" + member.parameters(receiverArgument) + ")", true)
+                        .withTypeText(member.instantiate(member.returnType(), receiverArgument, null), true)
+                        .withInsertHandler(McfppCompletionInsertHandler.nativeMethod(!member.typeParameters().isEmpty()));
+                result.addElement(lookup);
+            }
         }
         if (completionContext.kind() == McfppCompletionContext.Kind.GLOBAL ||
                 completionContext.kind() == McfppCompletionContext.Kind.VALUE) {
+            for (String vector : top.mcfpp.language.VectorTypes.constructorSuggestions(targetVersion))
+                result.addElement(LookupElementBuilder.create(vector).withTypeText("vector constructor", true)
+                        .withInsertHandler(McfppCompletionInsertHandler.nativeMethod(false)));
             Set<String> entries = new HashSet<>();
             for (var entry : top.mcfpp.language.ContextBuiltins.globals()) if (entries.add(entry.name()))
                 result.addElement(LookupElementBuilder.create(entry.name()).withTypeText("synchronous context", true)
                     .withTailText(" { ctx -> ... }", true)
                     .withInsertHandler(McfppCompletionInsertHandler.contextEntry(!entry.name().equals("withCurrentCtx"))));
-            for (String factory : List.of("scoreRef", "nbtStorageRef", "nbtEntityRef", "nbtBlockRef")) {
+            for (String factory : List.of("scoreRef", "nbtStorageRef", "nbtEntityRef", "nbtBlockRef", "blockAt")) {
                 result.addElement(LookupElementBuilder.create(factory).withTypeText("explicit Minecraft address", true));
             }
         }
@@ -204,7 +241,8 @@ public final class McfppCompletionContributor extends CompletionContributor impl
 
         if (DumbService.isDumb(position.getProject())) return;
         if (completionContext.kind() == McfppCompletionContext.Kind.MEMBER ||
-                completionContext.kind() == McfppCompletionContext.Kind.NAMESPACE) {
+                completionContext.kind() == McfppCompletionContext.Kind.NAMESPACE ||
+                completionContext.parentSite() != null && completionContext.qualifier() != null) {
             addContextualIndexedSymbols(position, result, seen, completionContext);
             return;
         }
@@ -212,15 +250,15 @@ public final class McfppCompletionContributor extends CompletionContributor impl
         Set<String> names = new java.util.LinkedHashSet<>();
         FileBasedIndex.getInstance().processAllKeys(McfppSymbolIndex.NAME, key -> {
             ProgressManager.checkCanceled();
-            if (!McfppSymbolIndex.isInternalKey(key) && result.getPrefixMatcher().prefixMatches(key)) names.add(key);
+            if (!McfppSymbolIndex.isInternalKey(key) && prefixMatches(result, key)) names.add(key);
             return true;
         }, position.getProject());
         for (String name : McfppExternalLibraryIndex.names(position.getProject())) {
-            if (result.getPrefixMatcher().prefixMatches(name)) names.add(name);
+            if (prefixMatches(result, name)) names.add(name);
         }
         for (McfppImport imported : model.imports()) {
             if (!imported.isWildcard() && imported.alias() != null &&
-                    result.getPrefixMatcher().prefixMatches(imported.alias())) names.add(imported.importedName());
+                    prefixMatches(result, imported.alias())) names.add(imported.importedName());
         }
         int count = 0;
         for (String name : names) {
@@ -228,12 +266,13 @@ public final class McfppCompletionContributor extends CompletionContributor impl
             for (PsiElement element : McfppSymbolResolver.findProjectSymbols(position.getProject(), name, true)) {
                 if (!(element.getContainingFile() instanceof McfppFile candidateFile)) continue;
                 McfppSymbol symbol = McfppFileModels.get(candidateFile).declarationAt(element.getTextOffset());
-                if (symbol == null || !symbol.isTopLevel()) continue;
+                if (symbol == null || !symbol.isTopLevel() || !completionContext.acceptsParent(symbol)) continue;
                 if (completionContext.kind() == McfppCompletionContext.Kind.TYPE && !symbol.kind().isType()) continue;
-                if (completionContext.kind() != McfppCompletionContext.Kind.TYPE && symbol.kind().isType() &&
+                if (completionContext.kind() != McfppCompletionContext.Kind.TYPE && completionContext.parentSite() == null &&
+                        symbol.kind().isType() &&
                         top.mcfpp.language.EntityBuiltins.TYPES.contains(symbol.name())) continue;
                 String exposed = McfppImportManager.exposedName(model, symbol);
-                if (!result.getPrefixMatcher().prefixMatches(exposed)) continue;
+                if (!prefixMatches(result, exposed)) continue;
                 int priority = symbol.namespace().equals(model.namespace()) ? 400
                         : model.importExposes(symbol.namespace(), symbol.name(), exposed) ? 350
                         : McfppStandardLibrary.isImplicitNamespace(symbol.namespace()) ? 300 : 100;
@@ -251,12 +290,59 @@ public final class McfppCompletionContributor extends CompletionContributor impl
         String identity = local ? "local:" + exposedName
                 : symbol.kind() + "|" + symbol.qualifiedName() + "|" + symbol.signature() + "|" + exposedName;
         if (!seen.add(identity)) return false;
-        LookupElementBuilder lookup = LookupElementBuilder.create(identity, exposedName)
+        String spelling = symbol.kind() == McfppSymbolKind.CONSTRUCTOR && exposedName.equals("new")
+                ? exposedName : McfppNames.spelling(exposedName);
+        LookupElementBuilder lookup = LookupElementBuilder.create(identity, spelling)
+                .withLookupString(exposedName).withLookupString(escaped(exposedName))
                 .withIcon(icon(symbol.kind())).withTypeText(symbol.qualifiedName(), true)
                 .withInsertHandler(McfppCompletionInsertHandler.projectSymbol(symbol, unqualified));
         if (!symbol.signature().equals(symbol.name())) lookup = lookup.withTailText("  " + symbol.signature(), true);
         result.addElement(PrioritizedLookupElement.withPriority(lookup, priority));
         return true;
+    }
+
+    private static void completeImport(McfppFile file, ImportCompletionSite site, String source, int offset,
+                                       CompletionResultSet initialResult) {
+        var result = initialResult.withPrefixMatcher(site.prefix());
+        if (site.namespace() != null) result.addElement(LookupElementBuilder.create("*").withTypeText("All symbols", true));
+        if (DumbService.isDumb(file.getProject())) return;
+        var project = file.getProject();
+        var index = FileBasedIndex.getInstance();
+        var scope = GlobalSearchScope.allScope(project);
+        Set<String> namespaces = new java.util.TreeSet<>();
+        Set<VirtualFile> files = new java.util.LinkedHashSet<>();
+        if (site.namespace() != null) {
+            files.addAll(index.getContainingFiles(McfppSymbolIndex.NAME,
+                    McfppSymbolIndex.namespaceOwnerKey(site.namespace()), scope));
+        } else {
+            index.processAllKeys(McfppSymbolIndex.NAME, key -> {
+                String namespace = McfppSymbolIndex.namespaceForOwnerKey(key);
+                if (namespace != null) namespaces.add(namespace);
+                return true;
+            }, project);
+        }
+        for (String name : McfppExternalLibraryIndex.names(project)) {
+            files.addAll(McfppExternalLibraryIndex.filesForName(project, name));
+        }
+        Set<String> names = new HashSet<>();
+        for (VirtualFile candidate : files) {
+            ProgressManager.checkCanceled();
+            if (!(PsiManager.getInstance(project).findFile(candidate) instanceof McfppFile indexed)) continue;
+            McfppFileModel model = McfppFileModels.get(indexed);
+            if (site.namespace() == null) namespaces.add(model.namespace());
+            else if (site.namespace().equals(model.namespace())) for (McfppSymbol symbol : model.projectSymbols()) {
+                if (symbol.isTopLevel() && names.add(symbol.name())) result.addElement(
+                        LookupElementBuilder.create(McfppNames.spelling(symbol.name())).withIcon(icon(symbol.kind())));
+            }
+        }
+        boolean hasColon = source.substring(offset).stripLeading().startsWith(":");
+        for (String namespace : namespaces) if (!namespace.isEmpty()) {
+            String path = ImportCompletionSite.sourcePath(namespace);
+            result.addElement(LookupElementBuilder.create(path + (hasColon ? "" : ":")).withLookupString(path)
+                    .withTypeText("namespace", true).withInsertHandler((context, item) -> {
+                        if (context.getCompletionChar() == ':') context.setAddCompletionChar(false);
+                    }));
+        }
     }
 
     private static void completeMinecraftCommand(
@@ -295,7 +381,7 @@ public final class McfppCompletionContributor extends CompletionContributor impl
                 McfppSymbolIndex.NAME, bucketKey, GlobalSearchScope.allScope(position.getProject())));
         for (String name : McfppExternalLibraryIndex.names(position.getProject())) {
             ProgressManager.checkCanceled();
-            if (result.getPrefixMatcher().prefixMatches(name)) {
+            if (prefixMatches(result, name)) {
                 files.addAll(McfppExternalLibraryIndex.filesForName(position.getProject(), name));
             }
         }
@@ -305,7 +391,7 @@ public final class McfppCompletionContributor extends CompletionContributor impl
             if (!(indexedFile instanceof McfppFile)) continue;
             for (McfppSymbol symbol : McfppFileModels.get(indexedFile).symbols()) {
                 if (!isVisible(symbol, Integer.MAX_VALUE, context, McfppFileModels.get(indexedFile)) ||
-                        !result.getPrefixMatcher().prefixMatches(symbol.name())) {
+                        !prefixMatches(result, symbol.name())) {
                     continue;
                 }
                 if (addSymbol(result, seen, symbol, symbol.name(), false, 100) && ++count >= PROJECT_RESULT_LIMIT) return;
@@ -326,6 +412,7 @@ public final class McfppCompletionContributor extends CompletionContributor impl
     }
 
     private static boolean isVisible(McfppSymbol symbol, int offset, McfppCompletionContext context, McfppFileModel model) {
+        if (context.parentSite() != null) return context.acceptsParent(symbol);
         if (context.kind() != McfppCompletionContext.Kind.TYPE && context.qualifier() == null &&
                 symbol.kind().isType() && top.mcfpp.language.EntityBuiltins.TYPES.contains(symbol.name())) return false;
         if (context.kind() == McfppCompletionContext.Kind.TYPE && !symbol.kind().isType() &&
@@ -406,7 +493,7 @@ public final class McfppCompletionContributor extends CompletionContributor impl
         return java.util.List.copyOf(result);
     }
 
-    private static String entityKind(McfppFileModel model, String template) {
+    static String entityKind(McfppFileModel model, String template) {
         for (String owner : entityAncestors(model, template)) {
             if (top.mcfpp.language.EntityBuiltins.TYPES.contains(owner)) return owner;
         }
@@ -422,5 +509,14 @@ public final class McfppCompletionContributor extends CompletionContributor impl
             case FIELD, ENUM_MEMBER -> AllIcons.Nodes.Field;
             case VARIABLE, PARAMETER -> AllIcons.Nodes.Variable;
         };
+    }
+
+    private static boolean prefixMatches(CompletionResultSet result, String name) {
+        var matcher = result.getPrefixMatcher();
+        return matcher.prefixMatches(name) || matcher.getPrefix().startsWith("`") && matcher.prefixMatches(escaped(name));
+    }
+
+    private static String escaped(String name) {
+        return "`" + name + "`";
     }
 }

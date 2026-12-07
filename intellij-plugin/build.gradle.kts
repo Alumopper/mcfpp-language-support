@@ -78,7 +78,7 @@ tasks.processResources {
     dependsOn(generateEntityEditorApi)
     from(layout.buildDirectory.dir("generated-entity-api"))
     dependsOn(editorMetadata)
-    from({ zipTree(editorMetadata.get().singleFile) }) { include("minecraft-registries/*.tsv") }
+    from({ zipTree(editorMetadata.get().singleFile) }) { include("minecraft-registries/*.tsv", "editor/annotations.json", "editor/value-members.json") }
 }
 
 val unpackPackResourceSources by tasks.registering(Sync::class) {
@@ -89,6 +89,7 @@ val unpackPackResourceSources by tasks.registering(Sync::class) {
 }
 
 sourceSets.main {
+    resources.srcDir("../shared/src/main/resources")
     java.srcDir("../shared/src/main/java")
     java.srcDir(unpackPackResourceSources)
 }

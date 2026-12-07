@@ -80,9 +80,7 @@ class MCFPPTextDocumentService(private val server: MCFPPLanguageServer) : TextDo
     override fun didSave(params: DidSaveTextDocumentParams) = lifecycle.didSave(params)
 
     override fun completion(params: CompletionParams): CompletableFuture<Either<List<CompletionItem>, CompletionList>> =
-        lifecycle.withEditorAnalysis(params.textDocument.uri, Either.forLeft(emptyList())) { analysis ->
-            completion.completion(params, analysis)
-        }
+        lifecycle.completion(params, completion)
 
     override fun hover(params: HoverParams): CompletableFuture<Hover> =
         lifecycle.withEditorAnalysis(params.textDocument.uri, null) { analysis ->
@@ -157,6 +155,9 @@ class MCFPPTextDocumentService(private val server: MCFPPLanguageServer) : TextDo
             navigation.documentSymbol(analysis)
         }
 
+    fun runnables(uri: String): CompletableFuture<List<MCFPPRunnable>> =
+        lifecycle.withEditorAnalysis(uri, emptyList()) { analysis -> workspace.annotations.runnables(analysis) }
+
     override fun typeDefinition(params: TypeDefinitionParams): CompletableFuture<Either<List<Location>, List<LocationLink>>> =
         lifecycle.withEditorAnalysis(params.textDocument.uri, Either.forLeft(emptyList())) { analysis ->
             navigation.typeDefinition(params, analysis)
@@ -211,12 +212,12 @@ class MCFPPTextDocumentService(private val server: MCFPPLanguageServer) : TextDo
         lifecycle.rangeFormatting(params)
 
     override fun semanticTokensFull(params: SemanticTokensParams): CompletableFuture<SemanticTokens> =
-        lifecycle.withEditorAnalysis(params.textDocument.uri, SemanticTokens(emptyList())) { analysis ->
+        lifecycle.withEditorAnalysis(params.textDocument.uri, SemanticTokens(emptyList()), highlighting = true) { analysis ->
             lifecycle.diagnosticsAndTokens.semanticTokensFull(analysis)
         }
 
     override fun semanticTokensRange(params: SemanticTokensRangeParams): CompletableFuture<SemanticTokens> =
-        lifecycle.withEditorAnalysis(params.textDocument.uri, SemanticTokens(emptyList())) { analysis ->
+        lifecycle.withEditorAnalysis(params.textDocument.uri, SemanticTokens(emptyList()), highlighting = true) { analysis ->
             lifecycle.diagnosticsAndTokens.semanticTokensRange(params, analysis)
         }
 
@@ -230,6 +231,9 @@ class MCFPPTextDocumentService(private val server: MCFPPLanguageServer) : TextDo
 
     fun workspaceSymbolsAsync(query: String): CompletableFuture<List<MCFPPSymbol>> =
         lifecycle.workspaceSymbolsAsync(query)
+
+    fun workspaceSymbolsForDocument(uri: String): CompletableFuture<List<MCFPPSymbol>> =
+        lifecycle.withEditorAnalysis(uri, emptyList()) { workspace.workspaceSymbols() }
 
     fun setWorkspaceRoots(rootUris: List<String>) = lifecycle.setWorkspaceRoots(rootUris)
 

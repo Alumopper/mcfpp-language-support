@@ -26,7 +26,7 @@ public final class McfppCodeMask {
             char next = i + 1 < end ? source.charAt(i + 1) : '\0';
             var string = strings.peek();
             if (string != null && string.braceDepth == 0) {
-                if (c == '\\' && string.width == 1) {
+                if (c == '\\' && string.width == 1 && string.quote != '`') {
                     i += 2;
                 } else if (c == string.quote && (string.width == 1 || tripleQuote(source, i, end))) {
                     strings.pop();
@@ -43,7 +43,7 @@ public final class McfppCodeMask {
                 } else {
                     i++;
                 }
-            } else if (c == '"' || c == '\'') {
+            } else if (c == '"' || c == '\'' || c == '`') {
                 int width = tripleQuote(source, i, end) ? 3 : 1;
                 strings.push(new QuotedString(c, width, start));
                 i += width;

@@ -2,28 +2,40 @@ package top.mcfpp.lsp
 
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.SymbolKind
+import top.mcfpp.language.EnumProperties
+import top.mcfpp.syntax.IdentifierSyntax
 
 internal fun MCFPPWorkspaceView.resolveReceiverType(analysis: MCFPPDocumentAnalysis, receiver: String): String? {
+    enumDeclaration(analysis, receiver)?.let { return receiver }
     resolveGlobalSymbol(analysis, receiver, Position(0, 0))
         ?.takeIf { it.kind in TYPE_SYMBOL_KINDS }
         ?.let { return it.name }
     return resolveImportedTypeName(analysis, receiver)
 }
 
-private fun MCFPPWorkspaceView.enumDeclaration(analysis: MCFPPDocumentAnalysis, type: String): MCFPPSymbol? {
-    val simple = type.substringAfterLast(':')
-    val namespace = if (':' in type) resolveNamespaceQualifier(analysis, type.substringBeforeLast(':')) else null
+internal fun MCFPPWorkspaceView.enumDeclaration(analysis: MCFPPDocumentAnalysis, type: String): MCFPPSymbol? {
+    val name = type.trim().removeSuffix("?").trimEnd()
+    val simple = sourceIdentifier(name.substringAfterLast(':')) ?: return null
+    val namespace = if (':' in name) resolveNamespaceQualifier(analysis, name.substringBeforeLast(':')) else null
     val imported = analysis.imports.firstOrNull { namespace == null && it.importedName != "*" && (it.alias ?: it.importedName) == simple }
     val targetNamespace = namespace ?: imported?.namespace
     val currentNamespace = analysis.namespaceName ?: namespaceForUri(analysis.uri)
-    return (if (namespace != null) workspaceSymbols() else visibleGlobalSymbolsForDocument(analysis)).asSequence()
-        .filter { it.kind == SymbolKind.Enum && it.name == (imported?.importedName ?: simple) }
-        .filter { targetNamespace == null || it.namespaceName == targetNamespace }
+    return enumDeclarations(imported?.importedName ?: simple).asSequence()
+        .filter { symbol ->
+            val ownerNamespace = symbol.namespaceName ?: namespaceForUri(symbol.uri)
+            if (targetNamespace != null) ownerNamespace == targetNamespace
+            else symbol.uri == analysis.uri || symbol.isStdlib ||
+                ownerNamespace != null && (ownerNamespace == currentNamespace || analysis.imports.any {
+                    it.namespace == ownerNamespace && (it.importedName == "*" || it.importedName == symbol.name)
+                })
+        }
         .maxWithOrNull(compareBy({ it.uri == analysis.uri }, { it.namespaceName == currentNamespace }, { !it.isStdlib }))
 }
 
-private fun MCFPPWorkspaceView.enumMembers(owner: MCFPPSymbol) = workspaceSymbols().filter {
-    it.kind == SymbolKind.EnumMember && it.containerName == owner.name && it.uri == owner.uri && it.namespaceName == owner.namespaceName
+internal fun MCFPPWorkspaceView.enumMemberDeclaration(analysis: MCFPPDocumentAnalysis, type: String): MCFPPSymbol? {
+    val (typeName, member) = MCFPPLiteralTypes.enumMember(type) ?: return null
+    val owner = enumDeclaration(analysis, typeName) ?: return null
+    return enumMembers(owner).firstOrNull { it.name == IdentifierSyntax.canonicalName(member) }
 }
 
 internal fun MCFPPWorkspaceView.contextualEnumMembers(analysis: MCFPPDocumentAnalysis, position: Position): List<MCFPPSymbol> {
@@ -35,15 +47,33 @@ internal fun MCFPPWorkspaceView.contextualEnumMembers(analysis: MCFPPDocumentAna
 }
 
 internal fun MCFPPWorkspaceView.receiverMembers(analysis: MCFPPDocumentAnalysis, receiver: String, type: String, position: Position): List<MCFPPSymbol> {
-    val owner = enumDeclaration(analysis, type) ?: return accessibleMemberSymbolsForType(analysis, type, position)
-    val static = receiver.substringAfterLast(':') == owner.name || analysis.imports.any {
-        it.alias == receiver && it.importedName == owner.name && it.namespace == owner.namespaceName
-    }
-    if (static && resolveLocalSymbol(analysis, receiver, position)?.kind in setOf(null, SymbolKind.Enum))
+    val owner = enumDeclaration(analysis, type)
+    if (owner != null && enumDeclaration(analysis, receiver) == owner &&
+        resolveLocalSymbol(analysis, receiver, position)?.kind in setOf(null, SymbolKind.Enum))
         return enumMembers(owner)
-    return top.mcfpp.language.EnumProperties.TYPES.map { (name, result) ->
-        owner.copy(name = name, kind = SymbolKind.Property, typeName = result, receiverType = type,
-            containerName = owner.name, topLevel = false, isReadOnly = true, isSynthetic = true,
+    return accessibleMemberSymbolsForType(analysis, type, position).let { members ->
+        if (!top.mcfpp.language.ContextBuiltins.isType(type)) return@let members
+        val executor = contextExecutorType(analysis, receiver, position) ?: return@let members
+        members.map { if (it.name == "executor") it.copy(typeName = executor, detail = executor) else it }
+    }
+}
+
+private fun MCFPPWorkspaceView.enumProperties(analysis: MCFPPDocumentAnalysis, type: String): List<MCFPPSymbol>? {
+    var owner = enumDeclaration(analysis, type)
+    val dataType = if (owner != null) owner.enumDataType else {
+        val baseType = type.trim().removeSuffix("?").trimEnd()
+        val alternatives = MCFPPLiteralTypes.union(baseType).ifEmpty { listOf(baseType) }
+        val members = alternatives.map { enumMemberDeclaration(analysis, it) ?: return null }
+        val first = members.firstOrNull() ?: return null
+        if (members.any { it.containerName != first.containerName || it.uri != first.uri || it.namespaceName != first.namespaceName }) return null
+        owner = first
+        enumDataUnion(members.map { it.enumDataType })
+    }
+    val declaration = owner ?: return null
+    return EnumProperties.types(dataType).map { (name, result) ->
+        declaration.copy(name = name, kind = SymbolKind.Property, typeName = result, detail = result, receiverType = type,
+            containerName = declaration.containerName ?: declaration.name, topLevel = false, isStatic = false,
+            isReadOnly = true, isSynthetic = true, enumDataType = null,
             documentation = "Read-only enum property.")
     }
 }
@@ -52,6 +82,13 @@ internal fun MCFPPWorkspaceView.memberSymbolsForType(
     analysis: MCFPPDocumentAnalysis,
     receiverType: String
 ): List<MCFPPSymbol> {
+    enumProperties(analysis, receiverType)?.let { return it }
+    MCFPPVectors.members(receiverType)?.let {
+        return if (top.mcfpp.language.VectorTypes.nativeOperations(analysis.targetVersion)) it else emptyList()
+    }
+    MCFPPLiteralTypes.memberOwner(receiverType)?.takeIf { it != receiverType }?.let {
+        return memberSymbolsForType(analysis, it)
+    }
     MCFPPEntityTemplates.templateOf(receiverType)?.let { template ->
         return entityReferenceMembers(analysis, template)
     }
@@ -59,13 +96,20 @@ internal fun MCFPPWorkspaceView.memberSymbolsForType(
     val cacheKey = receiverType
     val memberSymbolsCache = symbolCaches.forDocument(analysis).members
     memberSymbolsCache[cacheKey]?.let { return it }
-    val intrinsicReceiver = if (normalizedReceiverType == "GameRule" && ':' !in receiverType.substringBefore('<')) {
-        visibleGlobalSymbolsForDocument(analysis).firstOrNull { it.name == "GameRule" && it.kind == SymbolKind.Class }
+    val qualifiedBuiltin = MCFPPValueMembers.hasQualifiedOwner(normalizedReceiverType)
+    val intrinsicReceiver = if (qualifiedBuiltin && ':' !in receiverType.substringBefore('<')) {
+        visibleGlobalSymbolsForDocument(analysis).firstOrNull { it.name == normalizedReceiverType && it.kind == SymbolKind.Class }
             ?.namespaceName?.let { "$it:$receiverType" } ?: receiverType
     } else receiverType
     val intrinsic = MCFPPValueMembers.members(intrinsicReceiver)
+    receiverType.nbtAddressSchema()?.let { schema ->
+        val fields = templateSchema(analysis).fields(schema).orEmpty().filter { it.isAddressable && !it.isReadOnly }.mapNotNull { field ->
+            field.typeName?.let { field.copy(typeName = "NBTRef<$it>", detail = "NBTRef<$it>") }
+        }
+        return (fields + intrinsic).also { memberSymbolsCache[cacheKey] = it }
+    }
     templateSchema(analysis).members(receiverType)?.let { declared ->
-        val members = mergeMemberMetadata(declared, intrinsic)
+        val members = mergeMemberMetadata(declared, intrinsic + MCFPPValueMembers.compoundNbtMembers(receiverType))
         memberSymbolsCache[cacheKey] = members
         return members
     }
@@ -100,7 +144,8 @@ internal fun MCFPPWorkspaceView.memberSymbolsForType(
             .filterNot { it.isEntityMember }
             .forEach { symbol ->
                 val key = listOf(symbol.name, symbol.kind.name, parameterSignatureKey(symbol)).joinToString("|")
-                members.putIfAbsent(key, symbol)
+                members.putIfAbsent(key, if (symbol.name == "dat" && currentType == "entity")
+                    symbol.withDataView(entityDataView(analysis, normalizedReceiverType)) else symbol)
             }
         // Intrinsic summon declarations are reconstructed by the compiler when a
         // library is imported, so they do not appear in its exported members.
@@ -172,8 +217,14 @@ private fun MCFPPWorkspaceView.entityReferenceMembers(analysis: MCFPPDocumentAna
                 members.putIfAbsent(key, symbol)
             }
     }
-    return members.values.toList().also { memberSymbolsCache[cacheKey] = it }
+    val kind = MCFPPEntityTemplates.kindOf(symbols, template)
+    val intrinsic = MCFPPValueMembers.members("entity", includeUniversal = false)
+    return mergeMemberMetadata(members.values, intrinsic).map {
+        if (it.name == "dat" && it.containerName == "entity") it.withDataView(entityDataView(analysis, kind)) else it
+    }.also { memberSymbolsCache[cacheKey] = it }
 }
+
+private fun MCFPPSymbol.withDataView(type: String): MCFPPSymbol = copy(detail = type, typeName = type)
 
 internal fun MCFPPWorkspaceView.accessibleMemberSymbolsForType(
     analysis: MCFPPDocumentAnalysis,

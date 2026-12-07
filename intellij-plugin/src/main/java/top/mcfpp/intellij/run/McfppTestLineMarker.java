@@ -13,7 +13,9 @@ import java.nio.file.Path;
 
 public final class McfppTestLineMarker extends RunLineMarkerContributor implements DumbAware {
     @Override public Info getInfo(@NotNull PsiElement element) {
-        if(element.getFirstChild()!=null || !(element.getContainingFile() instanceof McfppFile file)) return null;
+        if (!(element.getParent() instanceof McfppNamedElement named) ||
+                named.getNode().getElementType() != McfppElementTypes.FUNCTION_DECLARATION ||
+                named.getNameIdentifier() != element || !(element.getContainingFile() instanceof McfppFile file)) return null;
         var virtual=file.getVirtualFile();
         if(virtual==null) return null;
         var configuration=ProjectConfiguration.find(Path.of(virtual.getPath()));

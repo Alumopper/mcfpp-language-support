@@ -1,5 +1,6 @@
 package top.mcfpp.lsp
 
+import top.mcfpp.syntax.IdentifierSyntax
 import org.antlr.v4.runtime.BaseErrorListener
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -14,6 +15,7 @@ import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.antlr.mcfppParserBaseVisitor
 import top.mcfpp.language.ContextBuiltins
+import top.mcfpp.language.StructuralTypes
 
 class MCFPPTypeChecker(
     private val document: MCFPPDocumentAnalysis,
@@ -23,7 +25,15 @@ class MCFPPTypeChecker(
     private val resolveCallSymbol: (MCFPPReferenceOccurrence) -> MCFPPSymbol?,
     private val resolveMemberSymbol: (String, String, Position) -> MCFPPSymbol?,
     private val resolveImportedType: (String) -> String = { it },
-    private val contextualLiteralType: (Int, Int) -> String? = { _, _ -> null }
+    private val contextualLiteralType: (Int, Int) -> String? = { _, _ -> null },
+    private val resolveEnumDeclaration: (String) -> MCFPPSymbol? = { name ->
+        visibleGlobals.firstOrNull { it.kind == SymbolKind.Enum && it.name == name }
+    },
+    private val resolveEnumMember: (String) -> MCFPPSymbol? = { name ->
+        visibleGlobals.firstOrNull { it.kind == SymbolKind.EnumMember && it.typeName == name }
+    },
+    private val narrowing: MCFPPNarrowing =
+        MCFPPNarrowing(document, visibleGlobals, resolveLocalSymbol, resolveGlobalSymbol, resolveImportedType),
 ) {
     private val inferredSymbolTypes = linkedMapOf<String, String>()
     private val expressionTypeCache = HashMap<Pair<Int, String>, String?>()
@@ -32,16 +42,20 @@ class MCFPPTypeChecker(
     private val lambdaBindings = ArrayDeque<Map<String, String>>()
 
     internal fun declarationType(symbol: MCFPPSymbol): String? {
-        symbol.typeName?.let { return it }
+        if (symbol.uri == document.uri && (symbol.typeName == null || symbol.hasProvisionalCallbackType)) {
+            document.callbackParameterType(symbol, { receiver, offset -> expressionType(receiver, offset) }, resolveMemberSymbol)?.let { return it }
+        }
+        if (!symbol.isReadOnly || symbol.initializer == null) symbol.typeName?.let { return it }
         symbol.functionValue?.typeName()?.let { return it }
-        if (symbol.uri != document.uri) return null
+        if (symbol.uri != document.uri) return symbol.typeName
         val initializer = symbol.initializer ?: return null
         val position = symbol.initializerStart ?: symbol.selectionRange.start
-        val key = symbolKey(symbol)
+        val key = symbolIdentityKey(symbol)
         if (!inferringSymbols.add(key)) return null
         return try {
-            val type = expressionType(initializer, MCFPPTextChanges.positionToOffset(document.analysisText, position))
-            inferredDeclarationType(symbol, type)
+            val type = expressionType(initializer, MCFPPTextChanges.positionToOffset(document.analysisText, position), symbol.typeName)
+            type?.takeIf { symbol.typeName == null || isAssignable(symbol.typeName, it) }
+                ?.let { inferredDeclarationType(symbol, it) } ?: symbol.typeName
         } finally {
             inferringSymbols.remove(key)
         }
@@ -49,8 +63,13 @@ class MCFPPTypeChecker(
 
     // A field's ? describes whether its storage is present. An ordinary variable
     // carries the value type even when evaluating its initializer is an error.
-    private fun inferredDeclarationType(symbol: MCFPPSymbol, type: String?): String? =
-        if (symbol.kind == SymbolKind.Variable) type?.removeSuffix("?") else type
+    private fun inferredDeclarationType(symbol: MCFPPSymbol, type: String?): String? {
+        if (type == null || symbol.isReadOnly) return type
+        val widened = if (MCFPPLiteralTypes.scalar(type) != null || resolveEnumMember(type) != null) MCFPPLiteralTypes.widen(type) else type
+        return if (symbol.kind == SymbolKind.Variable) widened.removeSuffix("?") else widened
+    }
+
+    internal fun narrowedType(symbol: MCFPPSymbol, position: Position): String? = narrowing.typeAt(symbol, position)
 
     private inline fun <reified T : ParserRuleContext> unwrapExpression(start: ParseTree?): T? {
         var node = start
@@ -88,6 +107,7 @@ class MCFPPTypeChecker(
         val diagnostics = mutableListOf<Diagnostic>()
         val collector = DiagnosticCollector(diagnostics)
         collector.visitCompilationUnit(tree)
+        diagnostics += narrowing.predicateDiagnostics() + indexedCallDiagnostics(document, resolveCallSymbol, ::isAssignable, { inferExpressionType(it, null) }, ::callbackType)
         return diagnostics.distinctBy { listOf(it.range.start.line, it.range.start.character, it.message).joinToString("|") }
     }
 
@@ -103,7 +123,7 @@ class MCFPPTypeChecker(
             if (primary.propertyOperatorExpression().isNotEmpty()) return null
             val variable = primary.primary()?.`var`()?.varWithSuffix() ?: return null
             if (variable.identifierSuffix().isNotEmpty()) return null
-            val name = variable.Identifier()?.text ?: return null
+            val name = variable.Identifier()?.text?.let(IdentifierSyntax::canonicalName) ?: return null
             return resolveLocalSymbol(name, tokenPosition(variable.start))?.takeUnless { it.topLevel }
         }
 
@@ -111,7 +131,7 @@ class MCFPPTypeChecker(
             val selector = expression?.selector()?.singleOrNull()?.takeIf { it.DOT() != null } ?: return null
             val member = selector.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return null
             val receiver = localReceiver(expression) ?: return null
-            return FieldAccess(receiver, member.Identifier()?.text ?: return null)
+            return FieldAccess(receiver, member.Identifier()?.text?.let(IdentifierSyntax::canonicalName) ?: return null)
         }
 
         private fun recordPresence(expression: mcfppParser.ExpressionContext?): RecordPresence? {
@@ -154,14 +174,19 @@ class MCFPPTypeChecker(
         }
 
         override fun visitContextScopeStatement(ctx: mcfppParser.ContextScopeStatementContext) {
-            providedContexts.addLast(tokenPosition(ctx.block().start) to ctx.normalArgs().argumentExpressions().map { it.text to inferExpressionType(it) })
+            providedContexts.addLast(tokenPosition(ctx.block().start) to ctx.normalArgs().argumentExpressions().map {
+                val identifier = sourceIdentifier(it.text)
+                val position = tokenPosition(it.start)
+                val symbol = identifier?.let { name -> resolveLocalSymbol(name, position) }
+                (symbol?.let(::symbolIdentityKey) ?: it.text) to inferExpressionType(it)
+            })
             try { super.visitContextScopeStatement(ctx) } finally { providedContexts.removeLast() }
         }
 
         override fun visitVarWithSelector(ctx: mcfppParser.VarWithSelectorContext) {
             var owner = inferJvmAccessType(ctx.jvmAccessExpression())
             for (selector in ctx.selector()) {
-                val name = selector.memberKeyword()?.text ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text
+                val name = selector.memberKeyword()?.text ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text?.let(IdentifierSyntax::canonicalName)
                     ?: selector.`var`()?.functionCall()?.namespaceID()?.text
                 if (owner != null && ContextBuiltins.isType(owner) && name != null && top.mcfpp.language.EntityBuiltins.member(owner, name) == null)
                     diagnostics += Diagnostic(contextRange(selector), "Context `$owner` has no member `$name`", DiagnosticSeverity.Error, "mcfpp")
@@ -174,8 +199,8 @@ class MCFPPTypeChecker(
         override fun visitFunctionDeclaration(ctx: mcfppParser.FunctionDeclarationContext) {
             val declaration = ctx.functionDeclarationPart()
             withFunctionReturnContract(
-                functionName = declaration?.Identifier()?.text,
-                typeName = declaration?.functionReturnType()?.text,
+                functionName = declaration?.Identifier()?.text?.let(IdentifierSyntax::canonicalName),
+                typeName = declaredFunctionResult(declaration),
                 body = ctx.curlBlock(),
                 diagnosticRange = declaration?.Identifier()?.symbol?.let(::tokenRange) ?: contextRange(ctx)
             ) {
@@ -186,8 +211,8 @@ class MCFPPTypeChecker(
         override fun visitInlineFunctionDeclaration(ctx: mcfppParser.InlineFunctionDeclarationContext) {
             val declaration = ctx.functionDeclarationPart()
             withFunctionReturnContract(
-                functionName = declaration?.Identifier()?.text,
-                typeName = declaration?.functionReturnType()?.text,
+                functionName = declaration?.Identifier()?.text?.let(IdentifierSyntax::canonicalName),
+                typeName = declaredFunctionResult(declaration),
                 body = ctx.curlBlock(),
                 diagnosticRange = declaration?.Identifier()?.symbol?.let(::tokenRange) ?: contextRange(ctx)
             ) {
@@ -198,8 +223,8 @@ class MCFPPTypeChecker(
         override fun visitCompileTimeFuncDeclaration(ctx: mcfppParser.CompileTimeFuncDeclarationContext) {
             val declaration = ctx.functionDeclarationPart()
             withFunctionReturnContract(
-                functionName = declaration?.Identifier()?.text,
-                typeName = declaration?.functionReturnType()?.text,
+                functionName = declaration?.Identifier()?.text?.let(IdentifierSyntax::canonicalName),
+                typeName = declaredFunctionResult(declaration),
                 body = ctx.curlBlock(),
                 diagnosticRange = declaration?.Identifier()?.symbol?.let(::tokenRange) ?: contextRange(ctx)
             ) {
@@ -210,8 +235,8 @@ class MCFPPTypeChecker(
         override fun visitTemplateFunctionDeclaration(ctx: mcfppParser.TemplateFunctionDeclarationContext) {
             val declaration = ctx.functionDeclarationPart()
             withFunctionReturnContract(
-                functionName = declaration?.Identifier()?.text,
-                typeName = declaration?.functionReturnType()?.text,
+                functionName = declaration?.Identifier()?.text?.let(IdentifierSyntax::canonicalName),
+                typeName = declaredFunctionResult(declaration),
                 body = ctx.curlBlock(),
                 diagnosticRange = declaration?.Identifier()?.symbol?.let(::tokenRange) ?: contextRange(ctx)
             ) {
@@ -223,7 +248,7 @@ class MCFPPTypeChecker(
             val identifier = ctx.getTokens(mcfppParser.Identifier).lastOrNull()
             withFunctionReturnContract(
                 functionName = identifier?.text,
-                typeName = ctx.functionReturnType()?.text,
+                typeName = if (ctx.typePredicate() != null) "bool" else ctx.functionReturnType()?.text,
                 body = ctx.curlBlock(),
                 diagnosticRange = identifier?.symbol?.let(::tokenRange) ?: contextRange(ctx)
             ) {
@@ -290,9 +315,9 @@ class MCFPPTypeChecker(
         }
 
         override fun visitFieldDeclaration(ctx: mcfppParser.FieldDeclarationContext) {
-            val expectedType = ctx.type()?.text?.trim()
+            val expectedType = ctx.type()?.text?.trim()?.let { if (ctx.QUEST() == null) it else "$it?" }
             val initializer = ctx.expression()
-            val variableName = ctx.Identifier()?.text
+            val variableName = ctx.Identifier()?.text?.let(IdentifierSyntax::canonicalName)
             val declarationPosition = ctx.Identifier()?.symbol?.let(::tokenPosition)
             val declarationSymbol = if (variableName != null && declarationPosition != null) {
                 resolveLocalSymbol(variableName, declarationPosition) ?: resolveGlobalSymbol(variableName, declarationPosition)
@@ -314,12 +339,12 @@ class MCFPPTypeChecker(
                         ctx.Identifier()?.symbol?.let(::tokenRange) ?: contextRange(ctx),
                         expectedType,
                         actualType,
-                        ctx.Identifier()?.text ?: "value"
+                        ctx.Identifier()?.text?.let(IdentifierSyntax::canonicalName) ?: "value"
                     )
                 }
                 if (expectedType == null && declarationSymbol != null) {
                     (declarationSymbol.functionValue?.typeName() ?: inferredDeclarationType(declarationSymbol, actualType))?.let {
-                        inferredSymbolTypes[symbolKey(declarationSymbol)] = it
+                        inferredSymbolTypes[symbolIdentityKey(declarationSymbol)] = it
                     }
                 }
             }
@@ -329,13 +354,26 @@ class MCFPPTypeChecker(
             }
         }
 
+        override fun visitTypeBody(ctx: mcfppParser.TypeBodyContext) {
+            ctx.VecType()?.text?.let { MCFPPVectors.typeError(it, document.targetVersion) }?.let {
+                diagnostics += Diagnostic(contextRange(ctx), it, DiagnosticSeverity.Error, "mcfpp")
+            }
+            val spelling = ctx.className()?.takeIf { it.nestedClassName().size == 1 }?.text
+            val member = spelling?.let(MCFPPLiteralTypes::enumMember)
+            if (member != null && resolveEnumDeclaration(member.first) != null && resolveEnumMember(spelling) == null) {
+                diagnostics += Diagnostic(contextRange(ctx), "Unknown enum member type '$spelling'", DiagnosticSeverity.Error, "mcfpp")
+            }
+            super.visitTypeBody(ctx)
+        }
+
         override fun visitStatementExpression(ctx: mcfppParser.StatementExpressionContext) {
             val target = ctx.varWithSelector()
             val value = ctx.expression()
             if (target != null && value != null && ctx.assignmentOperator() != null) {
-                val expectedType = displayAssignmentType(target) ?: inferVarWithSelectorType(target)
+                val expectedType = displayAssignmentType(target) ?: inferVarWithSelectorType(target)?.assignmentValueType(target) { inferVarWithSelectorType(target, target.selector().lastOrNull()) }
                 val actualType = inferExpressionType(value, expectedType)
-                if (!isAssignable(expectedType, actualType)) {
+                val scoreUpdate = expectedType == "ScoreRef" && ctx.assignmentOperator().ASSIGNMENT() == null
+                if (!isAssignable(expectedType, actualType) && !(scoreUpdate && actualType?.let(::normalizeBaseType) == "int")) {
                     diagnostics += typeMismatchDiagnostic(
                         contextRange(target),
                         expectedType,
@@ -367,19 +405,17 @@ class MCFPPTypeChecker(
         override fun visitInlineLambda(ctx: mcfppParser.InlineLambdaContext) {
             val before = presence
             presence = emptyMap()
-            val declaration = generateSequence(ctx.parent) { it.parent }
-                .takeWhile { it !is mcfppParser.InlineLambdaContext && it !is mcfppParser.CurlBlockContext }
-                .filterIsInstance<mcfppParser.FieldDeclarationContext>().firstOrNull()
             val call = ctx.parent as? mcfppParser.LambdaCallExpressionContext
             val function = call?.functionCall()
             val target = function?.let(::functionCallOccurrence)?.let(resolveCallSymbol)
-                ?: call?.varWithSuffix()?.Identifier()?.text?.let { resolveGlobalSymbol(it, tokenPosition(ctx.start)) }
+                ?: call?.varWithSuffix()?.Identifier()?.text?.let(IdentifierSyntax::canonicalName)?.let { resolveGlobalSymbol(it, tokenPosition(ctx.start)) }
             val count = function?.arguments()?.normalArgs().argumentExpressions().size
             val callbackType = target?.parameters?.filterNot { it.isReadOnly }?.getOrNull(count)?.typeName
-            val resultType = declaration?.type()?.typeBody()?.functionType()?.functionReturnType()?.text
-                ?: if (ContextBuiltins.entryBefore(document.analysisText, ctx.start.startIndex) != null) "void" else callbackType?.let(::functionResult)
+            val contextResult = ContextBuiltins.callbackBefore(document.analysisText, ctx.start.startIndex)?.resultType()
+            val resultType = ctx.declaredLambdaResult() ?: contextResult ?: callbackType?.let(::functionResult)
             try {
                 withFunctionReturnType(resultType ?: "?") {
+                    if (contextResult == "bool") checkCondition(top.mcfpp.syntax.LambdaBodySyntax.tail(ctx.lambdaBody()))
                     super.visitInlineLambda(ctx)
                 }
             } finally {
@@ -413,10 +449,11 @@ class MCFPPTypeChecker(
                     )
                     expression != null -> {
                         val actualType = inferExpressionType(expression, expectedType)
-                        if (!isAssignable(expectedType, actualType)) {
+                        val unbound = resolveLocalSymbol(expectedType, tokenPosition(ctx.start))?.kind == SymbolKind.TypeParameter
+                        if (!unbound && !isAssignable(expectedType, actualType)) {
                             Diagnostic(
                                 contextRange(expression),
-                                "Return type mismatch: expected `$expectedType`, found `${actualType ?: "unknown"}`",
+                                "Return type mismatch: expected `$expectedType`, found `${MCFPPLiteralTypes.diagnosticType(expectedType, actualType)}`",
                                 DiagnosticSeverity.Error,
                                 "mcfpp"
                             )
@@ -432,11 +469,9 @@ class MCFPPTypeChecker(
         }
 
         override fun visitFunctionCall(ctx: mcfppParser.FunctionCallContext) {
-            val occurrence = functionCallOccurrence(ctx)
-            val target = occurrence?.let(resolveCallSymbol)
-            if (target != null) {
-                validateFunctionCall(ctx, target)
-            }
+            val vector = MCFPPVectors.callDiagnostics(ctx, document.targetVersion, ::contextRange) { inferExpressionType(it) }
+            if (vector != null) diagnostics += vector
+            else functionCallOccurrence(ctx)?.let(resolveCallSymbol)?.takeUnless { it.validateInlineCallbacks }?.let { validateFunctionCall(ctx, it) }
             super.visitFunctionCall(ctx)
             presence = emptyMap()
         }
@@ -481,8 +516,7 @@ class MCFPPTypeChecker(
 
         private fun checkCondition(condition: mcfppParser.ConditionExpressionContext?) {
             if (condition == null) return
-            val actualType = condition.primary()?.let(::inferPrimaryType)
-                ?: inferCommonBinaryOperatorType(condition.commonBinaryOperatorExpression())
+            val actualType = inferCommonBinaryOperatorType(condition.commonBinaryOperatorExpression())
             checkConditionType(actualType, contextRange(condition))
         }
 
@@ -490,7 +524,7 @@ class MCFPPTypeChecker(
             if (!isAssignable("bool", actualType)) {
                 diagnostics += Diagnostic(
                     range,
-                    "Condition must be `bool`, found `${actualType ?: "unknown"}`",
+                    "Condition must be `bool`, found `${MCFPPLiteralTypes.diagnosticType("bool", actualType)}`",
                     DiagnosticSeverity.Error,
                     "mcfpp"
                 )
@@ -561,34 +595,26 @@ class MCFPPTypeChecker(
             val names = normal.argumentNodeNames()
             val contextNames = target.contextParameters.mapNotNull { it.name }.toSet()
             val ordinary = expressions.indices.filter { names.getOrNull(it) !in contextNames }
-            val position = tokenPosition(ctx.start)
-            for (dependency in target.contextParameters) {
-                val explicit = names.indexOf(dependency.name)
-                if (explicit >= 0) {
-                    val actual = inferExpressionType(expressions[explicit] as? mcfppParser.ExpressionContext)
-                    if (!isAssignable(dependency.typeName, actual)) diagnostics += Diagnostic(contextRange(expressions[explicit]),
-                        "Context `${dependency.name}` requires `${dependency.typeName}`, found `$actual`", DiagnosticSeverity.Error, "mcfpp")
-                    continue
+            if (target.contextParameters.isNotEmpty()) {
+                diagnostics += validateContextArguments(document, tokenPosition(ctx.start), contextRange(ctx), target,
+                    names, expressions, providedContexts.toList(), { inferExpressionType(it) }, ::contextRange)
+            }
+            if (target.compoundNbtOperands) {
+                val operandTypes = listOf(contextRange(ctx) to target.receiverType) + ordinary.map {
+                    contextRange(expressions[it]) to inferExpressionType(expressions[it] as? mcfppParser.ExpressionContext)
                 }
-                val layers = document.symbols.filter { it.isContextProvider && document.isScopeVisible(it.enclosingFunctionScopeId, position) }
-                    .groupBy { it.enclosingFunctionScopeId }.map { (scope, values) ->
-                        val start = document.scopeRegions.firstOrNull { it.id == scope }?.range?.start ?: Position(0, 0)
-                        start to values.map { it.name to it.typeName }
-                    } + providedContexts.toList()
-                val matches = layers.sortedWith(compareByDescending<Pair<Position, List<Pair<String, String?>>>> { it.first.line }
-                    .thenByDescending { it.first.character }).firstNotNullOfOrNull { (_, values) ->
-                    values.filter { (_, type) -> type != null && isAssignable(dependency.typeName, type) }.distinct().takeIf { it.isNotEmpty() }
-                }.orEmpty()
-                if (matches.size != 1) diagnostics += Diagnostic(contextRange(ctx),
-                    if (matches.isEmpty()) "Missing context `${dependency.name}: ${dependency.typeName}`"
-                    else "Ambiguous context `${dependency.name}: ${dependency.typeName}`; use a named context argument",
-                    DiagnosticSeverity.Error, "mcfpp")
+                for ((at, type) in operandTypes) if (type != null && isDefinitelyNonCompound(type)) {
+                    diagnostics += Diagnostic(at, "${target.name} requires compound NBT values, found `$type`",
+                        DiagnosticSeverity.Error, "mcfpp")
+                }
             }
             validateArgumentGroup(
                 callRange = contextRange(ctx),
                 functionName = target.name,
                 groupLabel = "Read-only argument",
-                parameters = target.parameters.filter { it.isReadOnly },
+                parameters = target.parameters.filter { it.isReadOnly }.map {
+                    if (normalizeDeclaredType(it.typeName) == "Type") it.copy(hasDefault = true) else it
+                },
                 arguments = readOnlyArguments,
                 typeSubstitutions = emptyMap()
             )
@@ -601,6 +627,14 @@ class MCFPPTypeChecker(
                 typeSubstitutions = typeSubstitutions,
                 names = ordinary.map { names.getOrNull(it) }
             )
+        }
+
+        private fun isDefinitelyNonCompound(type: String): Boolean {
+            val actual = expandTypeAlias(type)
+            if (StructuralTypes.fields(actual) != null) return false
+            val alternatives = MCFPPLiteralTypes.union(actual)
+            if (alternatives.isNotEmpty()) return alternatives.all(::isDefinitelyNonCompound)
+            return normalizeDeclaredType(MCFPPLiteralTypes.widen(actual)) in nonCompoundNbtTypes
         }
 
         private fun validateArgumentGroup(
@@ -640,7 +674,7 @@ class MCFPPTypeChecker(
                 if (!isAssignable(expectedType, actualType)) {
                     diagnostics += Diagnostic(
                         contextRange(expression),
-                        "$groupLabel type mismatch for `$functionName` at #${index + 1}: expected `$expectedType`, found `${actualType ?: "unknown"}`",
+                        "$groupLabel type mismatch for `$functionName` at #${index + 1}: expected `$expectedType`, found `${MCFPPLiteralTypes.diagnosticType(expectedType, actualType)}`",
                         DiagnosticSeverity.Error,
                         "mcfpp"
                     )
@@ -653,18 +687,32 @@ class MCFPPTypeChecker(
         if (ctx == null) {
             return null
         }
-        val emptyBraces = ctx.text.startsWith('{') && ctx.text.filterNot(Char::isWhitespace) == "{}"
+        val text = ctx.text
+        val emptyBraces = text.startsWith('{') && text.filterNot(Char::isWhitespace) == "{}"
         if (emptyBraces && expectedType != null && functionResult(expandTypeAlias(expectedType)) != null)
             return "()->void"
         contextualLiteralType(ctx.start.startIndex, ctx.stop.stopIndex + 1)?.let { return it }
         if (emptyBraces) return "nbt"
-        ctx.primary()?.let { return inferPrimaryType(it) }
+        contextualDecimalType(text, expectedType)?.let { return it }
+        if (expectedType != null && text.startsWith('[')) MCFPPVectors.literal(expectedType,
+            unwrapExpression<mcfppParser.NbtListContext>(ctx), visibleGlobals) { inferExpressionType(it) }?.let { return it }
+        if (expectedType != null && ctx.lambdaCallExpression() == null) top.mcfpp.syntax.ExpressionShape.resultCall(ctx)?.let { call ->
+            val selector = call.parent?.parent as? mcfppParser.SelectorContext
+            val chain = selector?.parent as? mcfppParser.VarWithSelectorContext
+            val owner = chain?.let { inferVarWithSelectorType(it, selector) }
+            val member = owner?.let { resolveMemberSymbol(it, IdentifierSyntax.canonicalName(call.namespaceID().text), tokenPosition(call.start)) }
+            datResult(owner, call, expectedType) { member?.typeName }?.let { return it }
+            if (selector != null && owner != null && call.namespaceID().text == "filter")
+                narrowing.filterResult(owner, call.callArgumentNodes(), expectedType, tokenPosition(call.start))?.let { return it }
+            inferFunctionCallType(call, expectedType, member)?.let { return it }
+        }
         ctx.lambdaCallExpression()?.let { chain ->
             var owner = inferJvmAccessType(chain.jvmAccessExpression()) ?: inferFunctionCallType(chain.functionCall())
             val trailing = chain.inlineLambda()
             val lastBeforeLambda = chain.selector().lastOrNull { it.stop.tokenIndex < trailing.start.tokenIndex }
             for (selector in chain.selector()) {
-                owner = inferSelector(owner, selector, selector.inlineLambda() ?: trailing.takeIf { selector === lastBeforeLambda })
+                owner = inferSelector(owner, selector, selector.inlineLambda() ?: trailing.takeIf { selector === lastBeforeLambda },
+                    expectedType.takeIf { selector === chain.selector().lastOrNull() })
             }
             return owner
         }
@@ -733,10 +781,11 @@ class MCFPPTypeChecker(
         if (operands.isEmpty()) {
             return null
         }
-        if (ctx.op.any { it.text == "+" } && operands.any { normalizeBaseType(it) in setOf("string", "text") }) {
-            return "text"
-        }
-        return widestNumericType(operands) ?: operands.first()
+        MCFPPLiteralTypes.foldedInt(operands, ctx.op.map { it.text })?.let { return it }
+        val bases = operands.map(::normalizeBaseType)
+        if (bases.any(top.mcfpp.language.VectorTypes::isSpelling)) return MCFPPVectors.arithmetic(bases, ctx.op)
+        if (ctx.op.any { it.text == "+" } && bases.any { it == "string" || it == "text" }) return if (bases.all { it == "string" }) "string" else "text"
+        return scoreArithmeticType(bases) ?: widestNumericType(bases) ?: bases.first()
     }
 
     private fun inferMultiplicativeType(ctx: mcfppParser.MultiplicativeExpressionContext?): String? {
@@ -745,7 +794,10 @@ class MCFPPTypeChecker(
         }
         if (ctx.op.isEmpty()) return inferCastType(ctx.castExpression().firstOrNull())
         val operands = ctx.castExpression().mapNotNull(::inferCastType)
-        return widestNumericType(operands) ?: operands.firstOrNull()
+        MCFPPLiteralTypes.foldedInt(operands, ctx.op.map { it.text })?.let { return it }
+        val bases = operands.map(::normalizeBaseType)
+        if (bases.any(top.mcfpp.language.VectorTypes::isSpelling)) return MCFPPVectors.arithmetic(bases, ctx.op)
+        return scoreArithmeticType(bases) ?: widestNumericType(bases) ?: bases.firstOrNull()
     }
 
     private fun inferCastType(ctx: mcfppParser.CastExpressionContext?): String? {
@@ -763,66 +815,67 @@ class MCFPPTypeChecker(
             return "bool"
         }
         if (ctx.SUB() != null) {
-            return inferUnaryType(ctx.unaryExpression())
+            return MCFPPLiteralTypes.valueScalar(ctx.text)?.canonical ?: inferUnaryType(ctx.unaryExpression())?.let(MCFPPLiteralTypes::widen)
         }
         return inferVarWithSelectorType(ctx.rightVarExpression()?.varWithSelector())
     }
 
-    private fun inferVarWithSelectorType(ctx: mcfppParser.VarWithSelectorContext?): String? {
-        if (ctx == null) {
-            return null
-        }
+    private fun inferVarWithSelectorType(ctx: mcfppParser.VarWithSelectorContext?, stopBefore: mcfppParser.SelectorContext? = null): String? {
+        ctx ?: return null
         var currentType = inferJvmAccessType(ctx.jvmAccessExpression())
         // Bare type names are Type values; selecting a static or enum member uses
         // the declaration's own member scope.
         if (currentType == "Type" && ctx.selector().isNotEmpty()) {
-            val name = ctx.jvmAccessExpression()?.propertyOperator()?.primary()?.`var`()?.varWithSuffix()?.Identifier()?.text
+            val name = ctx.jvmAccessExpression()?.propertyOperator()?.primary()?.`var`()?.varWithSuffix()?.Identifier()?.text?.let(IdentifierSyntax::canonicalName)
             if (name != null) {
                 val symbol = resolveLocalSymbol(name, tokenPosition(ctx.start)) ?: resolveGlobalSymbol(name, tokenPosition(ctx.start))
                 currentType = symbol?.typeName ?: currentType
             }
         }
-        ctx.selector().forEach { selector ->
+        for (selector in ctx.selector()) {
+            if (selector === stopBefore) break
             if (selector.EXCL().isNotEmpty()) {
                 currentType = currentType?.removeSuffix("?")
-                return@forEach
+                continue
             }
             val optional = selector.SAFE_DOT() != null
             currentType = inferSelector(currentType?.removeSuffix("?"), selector, selector.inlineLambda())
-            if (optional && currentType != null) currentType = currentType!!.removeSuffix("?") + "?"
+            if (optional && currentType != null) currentType = currentType.removeSuffix("?") + "?"
         }
         return currentType
     }
 
-    private fun inferSelector(owner: String?, selector: mcfppParser.SelectorContext, callback: mcfppParser.InlineLambdaContext?): String? {
+    private fun inferSelector(owner: String?, selector: mcfppParser.SelectorContext, callback: mcfppParser.InlineLambdaContext?, expected: String? = null): String? {
         if (owner == null) return null
         val call = selector.`var`()?.functionCall()
-        val name = selector.memberKeyword()?.text ?: call?.namespaceID()?.text ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text
+        val name = selector.memberKeyword()?.text ?: call?.namespaceID()?.text?.let(IdentifierSyntax::canonicalName) ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text?.let(IdentifierSyntax::canonicalName)
+        val arguments = call?.arguments() ?: selector.arguments()
+        if (name == "filter") narrowing.filterResult(owner, arguments?.normalArgs().argumentNodes() + listOfNotNull(callback),
+            expected, tokenPosition(selector.start))?.let { return it }
         call?.let(::functionCallOccurrence)?.let(resolveCallSymbol)?.takeIf { it.isMacro }?.typeName?.let { return it }
-        val arguments = (call?.arguments() ?: selector.arguments())?.normalArgs().argumentNodes() + listOfNotNull(callback)
-        MCFPPBuiltinCallInference.result(owner, name, arguments, { inferExpressionType(it) }, ::callbackType)?.let { return it }
+        if (call != null) datResult(owner, call) { resolveMemberSymbol(owner, "dat", tokenPosition(call.start))?.typeName }?.let { return it }
+        if (arguments != null || callback != null) MCFPPBuiltinCallInference.result(owner, name,
+            arguments?.normalArgs().argumentNodes() + listOfNotNull(callback), { inferExpressionType(it) }, ::callbackType,
+            arguments?.readOnlyArgs()?.expressionList()?.expression().orEmpty().map { it.text })?.let { return it }
         selector.memberKeyword()?.let { return resolveMemberSymbol(owner, it.text, tokenPosition(it.start))?.typeName }
         return inferMemberVarType(owner, selector.`var`())
     }
-
     private fun displayAssignmentType(target: mcfppParser.VarWithSelectorContext): String? {
         var owner = inferJvmAccessType(target.jvmAccessExpression())
         val selectors = target.selector()
         for ((index, selector) in selectors.withIndex()) {
-            val name = selector.memberKeyword()?.text ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text ?: return null
+            val name = selector.memberKeyword()?.text ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text?.let(IdentifierSyntax::canonicalName) ?: return null
             if (index == selectors.lastIndex) return top.mcfpp.language.EntityBuiltins.member(owner, name)?.writeType()
             owner = resolveMemberSymbol(owner ?: return null, name, tokenPosition(selector.start))?.typeName
         }
         return null
     }
-
     private fun inferJvmAccessType(ctx: mcfppParser.JvmAccessExpressionContext?): String? {
         if (ctx == null) {
             return null
         }
         return inferPropertyOperatorType(ctx.propertyOperator())
     }
-
     private fun inferPropertyOperatorType(ctx: mcfppParser.PropertyOperatorContext?): String? {
         if (ctx == null) {
             return null
@@ -834,7 +887,7 @@ class MCFPPTypeChecker(
         if (ctx == null) {
             return null
         }
-        ctx.range()?.let { return "int" }
+        ctx.range()?.let { return "range" }
         ctx.value()?.let { return inferValueType(it) }
         ctx.`var`()?.let { return inferVarType(it) }
         if (ctx.THIS() != null) {
@@ -888,7 +941,7 @@ class MCFPPTypeChecker(
         if (ctx == null) {
             return null
         }
-        val identifier = ctx.Identifier()?.text ?: return null
+        val identifier = ctx.Identifier()?.text?.let(IdentifierSyntax::canonicalName) ?: return null
         lambdaBindings.lastOrNull { identifier in it }?.get(identifier)?.let { return it }
         val position = tokenPosition(ctx.start)
         val symbol = resolveLocalSymbol(identifier, position)
@@ -897,22 +950,32 @@ class MCFPPTypeChecker(
             "Type"
         } else if (symbol?.kind in setOf(SymbolKind.Function, SymbolKind.Method)) {
             MCFPPFunctionValue(symbol!!.parameters, symbol.typeName ?: "void", symbol.contextParameters.map { it.typeName }).typeName()
-        } else symbol?.let { inferredSymbolTypes[symbolKey(it)] ?: declarationType(it) }
+        } else symbol?.let { narrowedType(it, position) ?: inferredSymbolTypes[symbolIdentityKey(it)] ?: declarationType(it) }
         repeat(ctx.identifierSuffix().size) {
             typeName = applyIndexType(typeName)
         }
         return typeName
     }
 
-    private fun inferFunctionCallType(ctx: mcfppParser.FunctionCallContext?): String? {
-        if (ctx == null) {
-            return null
-        }
+    private fun inferFunctionCallType(ctx: mcfppParser.FunctionCallContext?, expectedType: String? = null,
+                                      member: MCFPPSymbol? = null): String? {
+        if (ctx == null) return null
+        ctx.namespaceID()?.VecType()?.text?.let { return MCFPPVectors.constructor(it, document.targetVersion)?.typeName }
         MCFPPDocumentIndex.referenceFactoryType(ctx.text)?.let { return it }
         val occurrence = functionCallOccurrence(ctx) ?: return null
-        val symbol = resolveCallSymbol(occurrence) ?: return null
-        val returnType = symbol.typeName ?: symbol.detail ?: return null
-        return substituteTypeParameters(returnType, typeParameterSubstitutions(symbol, occurrence.readOnlyArguments))
+        val symbol = member?.asCallableMember(resolveEnumDeclaration) ?: member ?: resolveCallSymbol(occurrence) ?: return null
+        val parameters = symbol.parameters.filter { it.isReadOnly && normalizeDeclaredType(it.typeName) == "Type" }
+            .mapNotNull { it.name } + symbol.typeParameters
+        val explicit = typeParameterSubstitutions(symbol, occurrence.readOnlyArguments)
+        val partiallyBound = MCFPPValueMembers.substitute(symbol.copy(typeParameters = parameters.distinct()), explicit)
+        val arguments = ctx.callArgumentNodes()
+        val bound = MCFPPValueMembers.instantiate(partiallyBound, arguments.size, ::genericFieldType) { index, _ ->
+            inferExpressionType(arguments.getOrNull(index) as? mcfppParser.ExpressionContext)
+        }
+        val returnType = bound.typeName ?: bound.detail ?: return null
+        val inferred = top.mcfpp.language.GenericTypeArguments.fromResult(returnType,
+            expectedType?.let(::expandTypeAlias), bound.typeParameters.toSet(), emptyMap(), ::genericFieldType)
+        return substituteTypeParameters(returnType, inferred)
     }
 
     private fun functionCallOccurrence(ctx: mcfppParser.FunctionCallContext): MCFPPReferenceOccurrence? {
@@ -922,7 +985,7 @@ class MCFPPTypeChecker(
         val readOnlyArguments = ctx.arguments()?.readOnlyArgs()?.expressionList()?.expression().orEmpty()
         val normalArguments = ctx.callArgumentNodes()
         return MCFPPReferenceOccurrence(
-            name = nameToken.text,
+            name = IdentifierSyntax.canonicalName(nameToken.text),
             range = tokenRange(nameToken),
             enclosingTypeScopeId = document.innermostTypeScope(position)?.id,
             enclosingFunctionScopeId = document.innermostFunctionScope(position)?.id,
@@ -948,12 +1011,12 @@ class MCFPPTypeChecker(
         if (ownerType == null || ctx == null) return null
         ctx.functionCall()?.let { call ->
             functionCallOccurrence(call)?.let(resolveCallSymbol)?.takeIf { it.isMacro }?.typeName?.let { return it }
-            val member = resolveMemberSymbol(ownerType, call.namespaceID().text, tokenPosition(call.start))
-            if (member?.isSynthetic == true) return member.typeName
-            return inferFunctionCallType(call) ?: member?.typeName
+            val member = resolveMemberSymbol(ownerType, IdentifierSyntax.canonicalName(call.namespaceID().text), tokenPosition(call.start))
+            if (member?.isSynthetic == true && member.asCallableMember(resolveEnumDeclaration) == null) return member.typeName
+            return inferFunctionCallType(call, member = member)
         }
         ctx.varWithSuffix()?.let {
-            val name = it.Identifier()?.text ?: return null
+            val name = it.Identifier()?.text?.let(IdentifierSyntax::canonicalName) ?: return null
             var typeName = resolveMemberSymbol(ownerType, name, tokenPosition(it.start))?.typeName
             repeat(it.identifierSuffix().size) {
                 typeName = applyIndexType(typeName)
@@ -968,7 +1031,8 @@ class MCFPPTypeChecker(
         if (ctx.multiLineStringLiteral()?.multiLineStringContent()?.any { it.multiLineStringExpression() != null } == true) {
             return "text"
         }
-        if (ctx.LineString() != null || ctx.multiLineStringLiteral() != null) {
+        ctx.LineString()?.let { return MCFPPLiteralTypes.valueScalar(it.text)?.canonical ?: "string" }
+        if (ctx.multiLineStringLiteral() != null) {
             return "string"
         }
         if (ctx.TargetSelector() != null) {
@@ -986,21 +1050,17 @@ class MCFPPTypeChecker(
 
     private fun inferNbtType(ctx: mcfppParser.NbtValueContext): String? {
         return when {
-            ctx.nbtBool() != null -> "bool"
-            ctx.nbtByte() != null -> "byte"
-            ctx.nbtShort() != null -> "short"
-            ctx.nbtInt() != null -> "int"
-            ctx.nbtLong() != null -> "long"
-            ctx.nbtFloat() != null -> "float"
-            ctx.nbtDouble() != null -> "double"
+            ctx.nbtBool() != null || ctx.nbtByte() != null || ctx.nbtShort() != null || ctx.nbtInt() != null ||
+                ctx.nbtLong() != null || ctx.nbtFloat() != null || ctx.nbtDouble() != null ->
+                MCFPPLiteralTypes.valueScalar(ctx.text)?.canonical
             ctx.nbtList() != null -> {
-                val elements = ctx.nbtList().expression().map { inferExpressionType(it) }.distinct()
+                val elements = ctx.nbtList().expression().map { inferExpressionType(it)?.let(MCFPPLiteralTypes::widen) }.distinct()
                 "list<${elements.singleOrNull() ?: "any"}>"
             }
             ctx.nbtByteArray() != null -> "ByteArray"
             ctx.nbtIntArray() != null -> "IntArray"
             ctx.nbtLongArray() != null -> "LongArray"
-            ctx.LineString() != null -> "string"
+            ctx.LineString() != null -> MCFPPLiteralTypes.valueScalar(ctx.text)?.canonical ?: "string"
             ctx.nbtCompound() != null -> ctx.nbtCompound().nbtKeyValuePair().joinToString(", ", "{ ", " }") { field ->
                 val name = field.key.text.trim('"', '\'')
                 val type = field.expression()?.let(::inferExpressionType)
@@ -1014,10 +1074,15 @@ class MCFPPTypeChecker(
 
     internal fun expressionType(expression: mcfppParser.ExpressionContext): String? = inferExpressionType(expression)
 
-    internal fun expressionType(expression: String, offset: Int): String? {
+    private fun contextualDecimalType(source: String, expectedType: String?): String? =
+        expectedType?.let { MCFPPLiteralTypes.contextualDecimal(source, it, ::expandTypeAlias, ::isAssignable) }
+
+    internal fun expressionType(expression: String, offset: Int, expectedType: String? = null): String? {
         val cacheKey = offset to expression
-        if (cacheKey in expressionTypeCache) return expressionTypeCache[cacheKey]
-        document.expressionAt(offset, expression)?.let { return expressionType(it) }
+        if (expectedType == null && cacheKey in expressionTypeCache) return expressionTypeCache[cacheKey]
+        val parsed = document.expressionAt(offset, expression)
+        contextualDecimalType(parsed?.text ?: expression, expectedType)?.let { return it }
+        parsed?.let { return inferExpressionType(it, expectedType) }
         val lexer = mcfppLexer(CharStreams.fromString(expression))
         lexer.removeErrorListeners()
         val tokens = CommonTokenStream(lexer)
@@ -1034,7 +1099,9 @@ class MCFPPTypeChecker(
         }
         val parser = mcfppParser(tokens)
         parser.removeErrorListeners()
-        return inferExpressionType(parser.expression()).also { expressionTypeCache[cacheKey] = it }
+        return inferExpressionType(parser.expression(), expectedType).also {
+            if (expectedType == null) expressionTypeCache[cacheKey] = it
+        }
     }
 
     internal fun isAssignable(expectedType: String?, actualType: String?): Boolean {
@@ -1047,7 +1114,7 @@ class MCFPPTypeChecker(
         if (expectedType.isNullOrBlank() || actualType.isNullOrBlank()) {
             return true
         }
-        if ("->" in expectedType && "->" in actualType && expectedType.filterNot(Char::isWhitespace) == actualType.filterNot(Char::isWhitespace)) return true
+        if ("->" in expectedType && "->" in actualType && StructuralTypes.compact(expectedType) == StructuralTypes.compact(actualType)) return true
         val expectedTemplate = MCFPPEntityTemplates.templateOf(expectedType)
         val actualTemplate = MCFPPEntityTemplates.templateOf(actualType)
         if (expectedTemplate != null) {
@@ -1059,11 +1126,9 @@ class MCFPPTypeChecker(
         if (actualTemplate != null && normalizeDeclaredType(expectedType) == "entity") return true
         val resolvedExpectedType = expandTypeAlias(expectedType)
         val resolvedActualType = expandTypeAlias(actualType)
-        val expectedUnion = top.mcfpp.language.StructuralTypes.components(resolvedExpectedType, '|')
-        val actualUnion = top.mcfpp.language.StructuralTypes.components(resolvedActualType, '|')
-        if (actualUnion.isNotEmpty()) return actualUnion.all { isAssignable(resolvedExpectedType, it) }
-        if (expectedUnion.isNotEmpty()) return expectedUnion.any { isAssignable(it, resolvedActualType) }
-        val expectedIntersection = top.mcfpp.language.StructuralTypes.components(resolvedExpectedType, '&')
+        MCFPPLiteralTypes.assignable(resolvedExpectedType, resolvedActualType, resolveEnumDeclaration, resolveEnumMember, ::isAssignable)
+            ?.let { return it }
+        val expectedIntersection = StructuralTypes.components(resolvedExpectedType, '&')
         if (expectedIntersection.isNotEmpty()) return expectedIntersection.all { isAssignable(it, resolvedActualType) }
         val schema = MCFPPTemplateLiterals(visibleGlobals, resolveImportedType) { _, _ -> true }
         val expectedFields = schema.fields(resolvedExpectedType)
@@ -1078,9 +1143,13 @@ class MCFPPTypeChecker(
         }
         val expected = normalizeDeclaredType(resolvedExpectedType)
         val actual = normalizeDeclaredType(resolvedActualType)
-        if (expected == "nbt" && actualFields != null) return true
+        val actualVector = top.mcfpp.language.VectorTypes.parse(actual)
+        top.mcfpp.language.VectorTypes.parse(expected)?.let { vector -> if (actualVector != null) return vector == actualVector }
+        if (expected == "nbt" && (MCFPPVectors.representation(resolvedActualType, visibleGlobals) != null || actualFields != null || actual in numericRanks ||
+                actual in setOf("bool", "string", "nbt", "list", "dict", "ByteArray", "IntArray", "LongArray") ||
+                resolveEnumDeclaration(resolvedActualType) != null)) return true
         if (actual == "null") return expectedType.endsWith('?')
-        if (resolvedExpectedType.filterNot(Char::isWhitespace) == resolvedActualType.filterNot(Char::isWhitespace) || expected == "any") {
+        if (StructuralTypes.compact(resolvedExpectedType) == StructuralTypes.compact(resolvedActualType) || expected == "any") {
             return true
         }
         if (expected == "text" && actual == "string") {
@@ -1094,25 +1163,14 @@ class MCFPPTypeChecker(
         if (expectedGeneric != null && actualGeneric != null && expectedGeneric.first == actualGeneric.first && expectedGeneric.second.size == actualGeneric.second.size) {
             return expectedGeneric.second.zip(actualGeneric.second).all { (left, right) -> isAssignable(left, right) && isAssignable(right, left) }
         }
-        if (expected == actual.substringAfterLast(':')) {
+        if (expected == actual.substringAfterLast(':') && expectedGeneric?.second.orEmpty().isEmpty() &&
+            actualGeneric?.second.orEmpty().isEmpty()) {
             return true
         }
         return isSubtype(actual, expected)
     }
 
-    private fun functionResult(type: String): String? {
-        val text = type.trim().let { if (it.startsWith("context(")) it.substringAfter(')').trim() else it }
-        if (!text.startsWith('(')) return null
-        var depth = 0
-        for ((index, char) in text.withIndex()) {
-            if (char == '(') depth++
-            if (char == ')' && --depth == 0) {
-                val tail = text.substring(index + 1).trim()
-                return if (tail.startsWith("->")) tail.substring(2).trim() else null
-            }
-        }
-        return null
-    }
+    internal fun genericFieldType(owner: String, field: String): String? = narrowing.fieldType(expandTypeAlias(owner), field)
 
     private fun expandTypeAlias(typeName: String, visited: Set<String> = emptySet()): String {
         val normalized = normalizeDeclaredType(typeName)
@@ -1167,57 +1225,21 @@ class MCFPPTypeChecker(
     }
 
     private fun applyIndexType(typeName: String?): String? {
+        typeName?.nbtReferenceValue()?.let { value -> return applyIndexType(value)?.let { "NBTRef<$it>" } }
+        top.mcfpp.language.VectorTypes.parse(typeName?.let(::expandTypeAlias))?.let { return it.component() }
         val parsed = parseGenericType(typeName) ?: return null
         return when (parsed.first) {
-            "list", "ByteArray", "IntArray", "LongArray" -> parsed.second.firstOrNull() ?: when (parsed.first) {
-                "ByteArray" -> "byte"
-                "IntArray" -> "int"
-                "LongArray" -> "long"
-                else -> "any"
-            }
+            "list" -> parsed.second.firstOrNull() ?: "any"
+            "ByteArray" -> "byte"
+            "IntArray" -> "int"
+            "LongArray" -> "long"
             "map", "dict" -> parsed.second.getOrNull(1) ?: "any"
             else -> null
         }
     }
 
-    private fun parseGenericType(typeName: String?): Pair<String, List<String>>? {
-        if (typeName.isNullOrBlank()) {
-            return null
-        }
-        val trimmed = typeName.trim()
-        val start = trimmed.indexOf('<')
-        val end = trimmed.lastIndexOf('>')
-        if (start < 0 || end <= start) {
-            return normalizeDeclaredType(trimmed) to emptyList()
-        }
-        val head = normalizeDeclaredType(trimmed.substring(0, start))
-        val body = trimmed.substring(start + 1, end)
-        val args = mutableListOf<String>()
-        var depth = 0
-        var current = StringBuilder()
-        body.forEach { ch ->
-            when {
-                ch == '<' -> {
-                    depth += 1
-                    current.append(ch)
-                }
-                ch == '>' -> {
-                    depth -= 1
-                    current.append(ch)
-                }
-                ch == ',' && depth == 0 -> {
-                    args += current.toString().trim()
-                    current = StringBuilder()
-                }
-                else -> current.append(ch)
-            }
-        }
-        val tail = current.toString().trim()
-        if (tail.isNotEmpty()) {
-            args += tail
-        }
-        return head to args
-    }
+    private fun parseGenericType(typeName: String?): Pair<String, List<String>>? =
+        MCFPPLiteralTypes.generic(typeName)?.let { (base, arguments) -> normalizeDeclaredType(base) to arguments }
 
     private fun normalizeDeclaredType(typeName: String?): String {
         val base = typeName.orEmpty().substringBefore('?').substringBefore('<').trim()
@@ -1225,35 +1247,13 @@ class MCFPPTypeChecker(
         return if (resolved == "type") "Type" else resolved
     }
 
-    private fun typeParameterSubstitutions(
-        symbol: MCFPPSymbol,
-        readOnlyArguments: List<String>
-    ): Map<String, String> = symbol.parameters
-        .filter { it.isReadOnly && normalizeDeclaredType(it.typeName).equals("type", ignoreCase = true) }
-        .zip(readOnlyArguments)
-        .mapNotNull { (parameter, argument) ->
-            val name = parameter.name ?: return@mapNotNull null
-            argument.trim().takeIf { it.isNotEmpty() }?.let { name to it }
-        }
-        .toMap()
-
-    private fun symbolKey(symbol: MCFPPSymbol): String {
-        return listOf(
-            symbol.uri,
-            symbol.name,
-            symbol.range.start.line,
-            symbol.range.start.character,
-            symbol.enclosingFunctionScopeId ?: "",
-            symbol.enclosingTypeScopeId ?: ""
-        ).joinToString("|")
-    }
-
-    private fun normalizeBaseType(typeName: String): String = normalizeDeclaredType(typeName)
+    private fun normalizeBaseType(typeName: String): String =
+        normalizeDeclaredType(MCFPPLiteralTypes.memberOwner(typeName) ?: typeName)
 
     private fun typeMismatchDiagnostic(range: Range, expectedType: String?, actualType: String?, subject: String): Diagnostic {
         return Diagnostic(
             range,
-            "Type mismatch for `$subject`: expected `${expectedType ?: "unknown"}`, found `${actualType ?: "unknown"}`",
+            "Type mismatch for `$subject`: expected `${expectedType ?: "unknown"}`, found `${MCFPPLiteralTypes.diagnosticType(expectedType ?: "unknown", actualType)}`",
             DiagnosticSeverity.Error,
             "mcfpp"
         )
@@ -1273,6 +1273,8 @@ class MCFPPTypeChecker(
     }
 
     companion object {
+        private val nonCompoundNbtTypes = setOf("bool", "byte", "short", "int", "long", "float", "double",
+            "string", "list", "ImmutableList", "ByteArray", "IntArray", "LongArray", "null")
         private val numericRanks = mapOf(
             "byte" to 1,
             "short" to 2,

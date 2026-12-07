@@ -11,6 +11,9 @@ import static top.mcfpp.intellij.lang.McfppTokenScanner.*;
 
 /** Parses declaration headers into drafts before scope binding. */
 final class McfppDeclarationParser {
+    private static final Set<String> DECLARATION_STARTS = Set.of(
+            "data", "entity", "func", "enum", "object", "typealias", "namespace", "import", "var", "const",
+            "abstract", "final", "public", "protected", "private");
     static void parseTypes(
             String source,
             List<Token> tokens,
@@ -29,7 +32,9 @@ final class McfppDeclarationParser {
                 nameSearchStart = data + 1;
             } else if ("data".equals(text)) {
                 int previous = previousCode(tokens, index - 1);
-                if (previous >= 0 && "object".equals(tokens.get(previous).text())) continue;
+                int next = nextCode(tokens, index + 1);
+                if (previous >= 0 && Set.of("object", ".").contains(tokens.get(previous).text()) ||
+                        next < 0 || tokens.get(next).type() != McfppTokenTypes.IDENTIFIER) continue;
                 kind = McfppSymbolKind.TYPE;
                 nameSearchStart = index + 1;
             } else if ("entity".equals(text)) {
@@ -50,17 +55,26 @@ final class McfppDeclarationParser {
 
             int name = nextIdentifier(tokens, nameSearchStart, 32);
             if (name < 0) continue;
-            int body = findNext(tokens, name + 1, McfppTokenTypes.LEFT_BRACE, MAX_HEADER_TOKENS, true);
+            int body = -1;
             int end = tokens.get(name).end();
-            if (body >= 0) {
-                Integer close = matches.braces().get(body);
-                end = close == null ? source.length() : tokens.get(close).end();
+            for (int cursor = name + 1; cursor < Math.min(tokens.size(), name + MAX_HEADER_TOKENS); cursor++) {
+                var token = tokens.get(cursor);
+                if (token.type() == McfppTokenTypes.LEFT_BRACE) {
+                    body = cursor;
+                    Integer close = matches.braces().get(body);
+                    end = close == null ? source.length() : tokens.get(close).end();
+                    break;
+                }
+                if (token.type() == McfppTokenTypes.SEMICOLON || token.type() == McfppTokenTypes.RIGHT_BRACE ||
+                        token.newlineBefore() && (token.type() == McfppTokenTypes.ANNOTATION ||
+                                DECLARATION_STARTS.contains(token.text()))) break;
+                end = token.end();
             }
             int declarationStart = modifierStart(tokens, index);
             int headerEnd = body < 0 ? end : tokens.get(body).start();
             Draft type = new Draft(
                     kind,
-                    tokens.get(name).text(),
+                    tokens.get(name).name(),
                     null,
                     declarationStart,
                     tokens.get(name).start(),
@@ -103,7 +117,7 @@ final class McfppDeclarationParser {
             int end = declarationEnd(tokens, name, source.length());
             drafts.add(new Draft(
                     McfppSymbolKind.TYPE_ALIAS,
-                    tokens.get(name).text(),
+                    tokens.get(name).name(),
                     null,
                     tokens.get(index).start(),
                     tokens.get(name).start(),
@@ -116,6 +130,39 @@ final class McfppDeclarationParser {
                     documentationFor(tokens, documentation, index)
             ));
         }
+    }
+
+    private static int functionBody(List<Token> tokens, int from, MatchData matches) {
+        int colon = nextCode(tokens, from);
+        if (colon < 0 || !tokens.get(colon).text().equals(":")) {
+            return findNext(tokens, from, McfppTokenTypes.LEFT_BRACE, MAX_HEADER_TOKENS, true);
+        }
+        int target = nextCode(tokens, colon + 1);
+        if (target < 0) return -1;
+        int operator = nextCode(tokens, target + 1);
+        if (operator >= 0 && tokens.get(operator).text().equals("is")) target = nextCode(tokens, operator + 1);
+        if (target < 0) return -1;
+        boolean anonymousData = tokens.get(target).text().equals("data");
+        int angles = 0;
+        for (int cursor = target; cursor < Math.min(tokens.size(), target + MAX_HEADER_TOKENS); cursor++) {
+            var token = tokens.get(cursor);
+            switch (token.text()) {
+                case "<" -> angles++;
+                case ">" -> angles--;
+                case "(" -> cursor = matches.parentheses().getOrDefault(cursor, cursor);
+                case "{" -> {
+                    if (cursor != target && angles == 0 && !anonymousData) return cursor;
+                    cursor = matches.braces().getOrDefault(cursor, cursor);
+                    if (angles == 0) anonymousData = false;
+                }
+                case ";", "=" -> { return -1; }
+                default -> {
+                    if (cursor != target && angles == 0 && token.newlineBefore() &&
+                            token.type() == McfppTokenTypes.DECLARATION_KEYWORD) return -1;
+                }
+            }
+        }
+        return -1;
     }
 
     static void parseFunctions(
@@ -140,7 +187,7 @@ final class McfppDeclarationParser {
             if (name < 0) continue;
             Integer close = matches.parentheses().get(open);
             int afterParameters = close == null ? open + 1 : close + 1;
-            int body = findNext(tokens, afterParameters, McfppTokenTypes.LEFT_BRACE, MAX_HEADER_TOKENS, true);
+            int body = functionBody(tokens, afterParameters, matches);
             int assignment = findText(tokens, afterParameters, "=", MAX_HEADER_TOKENS, true);
             int semicolon = findNext(tokens, afterParameters, McfppTokenTypes.SEMICOLON, MAX_HEADER_TOKENS, false);
             if (assignment >= 0 && (body < 0 || assignment < body)) body = -1;
@@ -172,7 +219,7 @@ final class McfppDeclarationParser {
             }
             Draft function = new Draft(
                     McfppSymbolKind.FUNCTION,
-                    tokens.get(name).text(),
+                    tokens.get(name).name(),
                     null,
                     declarationStart,
                     tokens.get(name).start(),
@@ -242,8 +289,8 @@ final class McfppDeclarationParser {
                 Token token = tokens.get(cursor);
                 if (token.type() == McfppTokenTypes.SEMICOLON || token.type() == McfppTokenTypes.LEFT_BRACE ||
                         token.newlineBefore()) break;
-                if (McfppNames.isIdentifier(token.text()) || token.type() == McfppTokenTypes.DOT) {
-                    result.append(token.text());
+                if (token.type() == McfppTokenTypes.IDENTIFIER || token.type() == McfppTokenTypes.DOT) {
+                    result.append(token.name());
                 }
             }
             return result.toString();
@@ -267,16 +314,16 @@ final class McfppDeclarationParser {
                         token.newlineBefore()) break;
                 if ("as".equals(token.text())) {
                     int aliasIndex = nextIdentifier(tokens, cursor + 1, 4);
-                    alias = aliasIndex < 0 ? null : tokens.get(aliasIndex).text();
+                    alias = aliasIndex < 0 ? null : tokens.get(aliasIndex).name();
                     break;
                 }
                 if (token.type() == McfppTokenTypes.COLON) {
                     afterColon = true;
-                } else if (!afterColon && (McfppNames.isIdentifier(token.text()) ||
+                } else if (!afterColon && (token.type() == McfppTokenTypes.IDENTIFIER ||
                         token.type() == McfppTokenTypes.DOT)) {
-                    namespace.append(token.text());
-                } else if (afterColon && (McfppNames.isIdentifier(token.text()) || "*".equals(token.text()))) {
-                    importedName = token.text();
+                    namespace.append(token.name());
+                } else if (afterColon && (token.type() == McfppTokenTypes.IDENTIFIER || "*".equals(token.text()))) {
+                    importedName = token.name();
                 }
             }
             if (!namespace.isEmpty() && importedName != null) {

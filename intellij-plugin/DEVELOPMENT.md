@@ -14,6 +14,8 @@
 
 打开 **Settings → Tools → MCFPP**。通常自动发现项目 SDK、已登记的 JDK 和 PATH 中的 Node；也可指定 JDK 25、Node、命令服务 Java、外部 CLI JAR、Prettier 包目录和 Linter 包目录。默认使用内置工具。安装包内 `toolchain/toolchain.json` 记录版本及 CLI、LSP、格式化工具的 SHA-256；构建时校验 CLI 与 LSP 使用同一编译器。
 
+开发编译器 API 时，可把工程的 **Compiler JAR** 指向编译器 checkout 的 `build/libs/MCFPP-0.1.0.jar`。`shadowJar` 会把 CLI 和编辑器 API 目录一起打进 JAR。产物更新后，点击 **MCFPP** 工具窗口标题栏里的 **Reload MCFPP API**，重启当前工程的 MCFPP 语言服务并刷新补全、参数提示和诊断。更改编入标准库的 `.mcfpp` 声明时，先为目标 Minecraft 版本重新生成标准库。
+
 ## 创建工程
 
 1. **File → New → Project → MCFPP**，输入名称、目录和 JDK 25。创建过程调用内置 `mcfpp init .`。
@@ -23,6 +25,8 @@
 直接 **File → Open** 打开含 `mcfpp.toml` 的现有 CLI 工程，也会创建运行配置并同步。工程根目录下的 `.mcfpp/` 是 CLI 缓存。
 
 ## 编辑、保存与修复
+
+声明和形参上输入 `@` 会按位置补全注解。编辑器检查注解的参数和适用位置，Ctrl+B 跳到实现或注册目录记录的定义。同步工程后可识别依赖库的注解。MNI 注册钩子新增的注解会在构建读取注册后出现在补全中。
 
 0.6.2 同步结构类型 `{ x: int }`、交叉/联合类型 `(A & B)` / `(A | B)` 和 `new` 工厂。工厂通过 `Point(...)` 或 `Point.new(...)` 调用，参数提示和导航进入同一声明；`return { ... }` 按所属模板补全字段。data 继承只组合字段，显式字面量必须提供所有必需字段，并允许额外字段；字段初值仅供隐式工厂使用。可选字段支持 `?.`、`?:` 和 `!!` 的词法与成员类型推断。可打开[类型组合示例](../examples/type-composition)检查。
 
@@ -36,6 +40,8 @@ Macro 函数默认使用紫色加粗，普通 MNI 函数默认使用青绿色正
 
 语言功能包括补全、参数提示、文档、声明导航、引用与重命名、结构视图和版本分支。普通 MNI 函数使用 `func answer(): int = example.mni.Example.answer` 完整声明，Java 侧使用 `@MNIFunction`；宏使用同一显式声明形式，provider 侧使用 `@MNIMacro(normalParams = [...], returnType = "...")`。宏参数模式由 JVM 的 `Value`/`Ref`/`Const`/`InlineFn` 包装推导，`injectedBy` 不再暴露宏。支持 Java 和 Kotlin 目标补全、参数和返回类型检查及导航；Kotlin 顶层函数、`object` 与 companion 的 `@JvmStatic` 入口通过同一 provider 索引解析。
 
+在 Minecraft 26.3 工程中，编辑器提供 `ivecN`、`fvecN` 和 `vecN` 的类型补全、构造参数提示与 `length()` 成员补全。向量运算保留向量类型，下标表达式推断对应的 `int` 或 `float` 分量类型。
+
 `var h: X = { ... }` 与函数参数中的数据模板字面量按目标类型补全字段，选择后插入 `字段名: `；已有字段和不可访问字段会从候选中排除。嵌套模板、继承字段、泛型和 `list<X>` 元素沿用各自的字段类型与默认值，悬停或查看补全文档可读取字段说明，字段名支持跳转到声明。LSP 实时检查缺失、未知、重复、不可访问字段及字段值的类型，IDEA 显示同一组诊断。IDEA 快速文档在 LSP 已提供内容时跳过重复的原生目标，LSP 尚未就绪或没有内容时使用原生文档。可打开[模板字面量示例](../examples/template-literals)检查变量及参数的编辑效果。
 
 实体接口与编译器同步：支持 `UUID`、`ItemDisplay` / `BlockDisplay` / `TextDisplay` 等实体子类型，以及 `entityByUUID<T>` 的结果类型推断。`display.transform.y`、`scale.x/y/z`、四元数分量、公共显示属性及三种展示内容属性提供补全和说明；属性赋值沿用 setter，`tryRead` 读取快照。内建接口可跳转到只读接口描述。实体声明类型不会隐式检查实际种类，使用 `exists()` 和 `checkType<T>()` 查询。
@@ -47,6 +53,14 @@ Macro 函数默认使用紫色加粗，普通 MNI 函数默认使用青绿色正
 `tick { frame -> ... }`、`loop(t) { frame -> ... }` 和 `schedule(t) { ... }` 支持尾随 lambda、参数提示与类型检查。`frame` 从零开始；tick/loop 回调返回 bool，schedule 回调返回 void。新安装包同时携带配套的 CLI、标准库和 LSP；构建时校验 CLI/LSP 指纹一致。
 
 补全按上下文收敛：实体子类型放在类型注解、类型转换及实体 API 的类型参数位置；属性访问只列出接收者成员，赋值和返回表达式隐藏声明关键字。空前缀默认显示当前作用域与已导入符号；输入名称后仍可自动导入其他项目符号，再次调用补全可展开未导入候选。LSP 同样遵守标准库的隐式命名空间和显式导入范围。
+
+## 编辑资源包着色器
+
+打开含有 `pack.mcmeta` 的资源包目录，或编辑 MCFPP 工程的 `assetsPath`。IDEA 在着色器中提供补全、错误定位和快速文档，`Ctrl+B` 可打开 include 和后处理配置引用的文件。独立资源包根据资源包格式选择 Minecraft 版本，MCFPP 工程使用项目的 `version` 字段。
+
+1.21.8、26.1 和 26.2 的导入使用 `#moj_import`，26.3 使用 `#include`。四版原版着色器的资源 ID 和声明可以离线查询。在 **Settings → Tools → MCFPP** 指定同版本的 **Minecraft client JAR**，即可跳到只读原文。标准启动器目录中已有匹配客户端时会自动使用。
+
+GLSL 内置函数的重载及使用说明源自 Khronos，快速文档随 IDEA 界面语言显示中文或英文。[Khronos GLSL 规范](https://github.com/KhronosGroup/GLSL) · [Mojang 26.3 发布说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
 
 ## 同步与依赖
 
@@ -99,3 +113,11 @@ cd F:\Project_MCFPP\mcfpp-language-support\intellij-plugin
 若格式化依赖尚未安装，先在 `MCFPP-Linter` 中执行 `npm ci`。ANTLR 由 `mcfpp-syntax` 从编译器文法生成一次，三个工程共同使用该模块。
 
 本机 SDK 可用 `-PideaLocalPath=<IDEA目录>` 指定。使用 JDK 25 启动 Gradle（`JAVA_HOME` 指向 JDK 25）；这是默认构建工具链。插件宿主代码仍输出 Java 21 字节码以匹配 IDEA 基线，独立 CLI、LSP、调试适配器与 DSB 均使用所选 JDK 25。GUI 沙盒使用 `runIde --args="<工程绝对路径>"`。
+### 实体 NBT 字段补全
+
+实体 NBT 字段来自项目目标版本对应的 `datapack/targets/<version>/bin.mclib`。
+语言服务器在 `mcfpp.minecraft.entity` 命名空间中查找实体种类对应的 schema，
+没有专用声明时使用 `EntityData`。保存后的 `NBTView`、`NBTRef` 以及项目自定义的
+data 模板使用相同的字段查询。补全保留声明中的字段名和类型，例如 1.21.4 中的
+`FallDistance: NBTRef<float>` 和 1.21.8 中的 `fall_distance: NBTRef<double>`。
+跳转到定义使用与标准库一同打包的原始源码和目标版本对应的声明位置。

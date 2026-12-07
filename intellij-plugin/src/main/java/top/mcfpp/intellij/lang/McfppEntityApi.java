@@ -11,7 +11,8 @@ final class McfppEntityApi {
     private static PsiFile file(Project project) {
         PsiFile file = project.getUserData(FILE);
         if (file == null) {
-            var virtual = new com.intellij.testFramework.LightVirtualFile("entity-builtins.mcfpp", McfppFileType.INSTANCE, EntityBuiltins.source());
+            var virtual = new com.intellij.testFramework.LightVirtualFile("entity-builtins.mcfpp", McfppFileType.INSTANCE,
+                    EntityBuiltins.source() + McfppAddressMembers.source());
             virtual.setWritable(false);
             file = java.util.Objects.requireNonNull(PsiManager.getInstance(project).findFile(virtual));
             project.putUserData(FILE, file);
@@ -25,10 +26,19 @@ final class McfppEntityApi {
             .findFirst().map(symbol -> McfppSymbolResolver.elementFor(file, symbol)).orElse(null);
     }
     static PsiElement member(Project project, String owner, String name) {
-        if (top.mcfpp.language.NbtBuiltins.member(owner, name) != null) {
+        var addressMember = McfppAddressMembers.member(owner, name);
+        if (addressMember != null) {
+            PsiFile file = file(project);
+            String sourceOwner = McfppAddressMembers.sourceOwner(addressMember.caller());
+            return McfppFileModels.get(file).symbols().stream()
+                    .filter(symbol -> name.equals(symbol.name()) && sourceOwner.equals(symbol.owner()))
+                    .findFirst().map(symbol -> McfppSymbolResolver.elementFor(file, symbol)).orElse(null);
+        }
+        String nbtOwner = top.mcfpp.language.NbtBuiltins.sourceOwner(owner);
+        if (nbtOwner != null && top.mcfpp.language.NbtBuiltins.member(owner, name) != null) {
             PsiFile file = file(project);
             return McfppFileModels.get(file).symbols().stream()
-                    .filter(symbol -> name.equals(symbol.name()) && top.mcfpp.language.NbtBuiltins.SOURCE_OWNER.equals(symbol.owner()))
+                    .filter(symbol -> name.equals(symbol.name()) && nbtOwner.equals(symbol.owner()))
                     .findFirst().map(symbol -> McfppSymbolResolver.elementFor(file, symbol)).orElse(null);
         }
         if (EntityBuiltins.member(owner, name) == null) return null;

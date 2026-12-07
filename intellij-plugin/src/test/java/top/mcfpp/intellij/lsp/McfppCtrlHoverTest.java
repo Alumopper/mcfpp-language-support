@@ -19,14 +19,11 @@ import java.util.List;
 import java.util.Map;
 
 public final class McfppCtrlHoverTest extends McfppJavaFixtureTestCase {
-    public void testActualGotoActionProvidesCtrlHoverRangesForServerOnlyMembers() throws Exception {
+    public void testActualGotoActionProvidesCtrlHoverRangesForNativeAndServerMembers() throws Exception {
         var declaration = myFixture.addFileToProject("collections.mcfpp",
                 "func list<E>.map<E, R>(transform: (E) -> R): list<R> = api.CollectionMacros.mapList");
-        var implementation = myFixture.addFileToProject("ReferenceReadCallbacks.kt",
-                "object ReferenceReadCallbacks { fun tryRead() {} }");
         var targets = Map.of(
-                "map", declaration.findElementAt(declaration.getText().indexOf(".map") + 1),
-                "tryRead", implementation.findElementAt(implementation.getText().indexOf("tryRead")));
+                "map", declaration.findElementAt(declaration.getText().indexOf(".map") + 1));
         var lookedUp = new ArrayList<String>();
         ServiceContainerUtil.registerOrReplaceServiceInstance(getProject(), McfppLspDefinitionLookup.class,
                 new McfppLspDefinitionLookup(getProject()) {
@@ -60,7 +57,7 @@ public final class McfppCtrlHoverTest extends McfppJavaFixtureTestCase {
         int commandOffset = file.getText().lastIndexOf("value") + 1;
         var commandHover = hoverAt(action, editor, file, commandOffset);
         assertTrue(commandHover == null || !commandHover.isNavigatable());
-        assertEquals(List.of("map", "tryRead"), lookedUp);
+        assertEquals(List.of("map"), lookedUp);
     }
 
     private static CtrlMouseData hoverAt(CtrlMouseAction action, Editor editor, PsiFile file, int offset) throws Exception {

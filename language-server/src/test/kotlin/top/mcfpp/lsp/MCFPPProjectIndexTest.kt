@@ -45,6 +45,32 @@ class MCFPPProjectIndexTest {
     }
 
     @Test
+    fun `open file URI aliases replace the indexed source and retain predicate narrowing`() {
+        projectRoot.resolve("mcfpp.toml").writeText("schema=1\nnamespace=\"demo\"\nsourcePath=\"src\"\n")
+        val source = projectRoot.resolve("src").createDirectories().resolve("animation.mcfpp")
+        val text = """
+            namespace demo
+            enum Kind { single }
+            data Base { var kind: Kind }
+            data Single: Base { var kind = Kind.single; var start: int }
+            func isSingle(anim: Base): anim is Single { return anim.kind == Kind.single }
+            func duration(anim: Base): int {
+                if (isSingle(anim)) { return anim.start }
+                return 0
+            }
+        """.trimIndent()
+        source.writeText(text)
+        val index = MCFPPProjectIndex().apply { setWorkspaceRoots(listOf(projectRoot.toUri().toString())) }
+        assertEquals(setOf(source.toUri().toString()), index.refresh(emptyMap()).fileAnalyses.keys)
+        val alias = source.parent.toUri().toString() + "./" + source.fileName
+        val analysis = MCFPPDocumentIndex.analyze(alias, text)
+        val workspace = MCFPPWorkspaceView(index) { mapOf(alias to analysis) }
+        assertEquals(setOf(alias), workspace.allAnalyses().keys)
+        val diagnostics = MCFPPDiagnosticsAndTokensHandler(workspace).collectDiagnostics(analysis)
+        assertTrue(diagnostics.isEmpty(), diagnostics.toString())
+    }
+
+    @Test
     fun `reads official singular jar key and legacy aliases`() {
         projectRoot.resolve("mcfpp.json").writeText(
             """

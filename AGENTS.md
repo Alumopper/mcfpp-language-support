@@ -22,3 +22,5 @@
 ## Documentation & Verification
 - **Keep README concise**: Put detailed changelogs in `CHANGELOG.md` and technical guides in `intellij-plugin/DEVELOPMENT.md`. Do not dump per-PR paragraphs into `README.md`.
 - **Verification**: Never weaken or delete test assertions. Run `LspArchitectureGuardrailsTest` and `McfppArchitectureGuardrailsTest` alongside affected tests.
+- **Local IDEA verification**: Use this workstation's regular IntelliJ IDEA installation and profile for interactive checks. Keep the verified build installed in the regular profile.
+- **Local plugin installation**: Install updates from PowerShell. Use `Expand-Archive -LiteralPath` with the ZIP produced by `buildPlugin` in `intellij-plugin`. Resolve the regular IDEA profile's `plugins` directory and exit IDEA gracefully. Use `Move-Item -LiteralPath` to move its existing `mcfpp-intellij` directory to a backup outside `plugins`, then move the extracted `mcfpp-intellij` directory into `plugins`. Relaunch the regular installation and use `Get-FileHash` to compare the installed and extracted plugin JARs before testing.

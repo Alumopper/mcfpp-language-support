@@ -69,8 +69,10 @@ final class McfppArgumentInference {
 
         Matcher cast = CAST.matcher(text);
         if (cast.matches()) return simpleTypeName(cast.group(1));
+        String vector = top.mcfpp.language.VectorTypes.constructorResult(text);
+        if (vector != null) return vector;
         if (McfppNames.isIdentifier(text)) {
-            for (McfppSymbol symbol : model.visibleLocalSymbols(text, argument.startOffset())) {
+            for (McfppSymbol symbol : model.visibleLocalSymbols(McfppNames.canonical(text), argument.startOffset())) {
                 String declaredType = McfppTypes.declaredType(symbol);
                 if (declaredType != null) return declaredType;
             }

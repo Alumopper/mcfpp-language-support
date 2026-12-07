@@ -134,8 +134,9 @@ final class McfppFormattingBlock extends AbstractBlock {
         }
         if (leftType == McfppTokenTypes.COMMA) return spacing(common.SPACE_AFTER_COMMA);
         if (leftType == McfppTokenTypes.COLON) {
+            if (rightText.equals("*")) return spacing(0);
             ASTNode previous = previousSignificantLeaf(left.myNode);
-            return spacing(isInheritanceColon(left.myNode) || isForeachColon(left.myNode) ||
+            return spacing(isForeachColon(left.myNode) ||
                     annotationColons.contains(left.myNode.getStartOffset()) ||
                     previous != null && previous.getElementType() == McfppTokenTypes.RIGHT_PARENTHESIS);
         }
@@ -193,19 +194,6 @@ final class McfppFormattingBlock extends AbstractBlock {
         if (operator.equals("=>")) return common.SPACE_AROUND_LAMBDA_ARROW;
         if (operator.equals("::")) return common.SPACE_AROUND_METHOD_REF_DBL_COLON;
         return true;
-    }
-
-    private static boolean isInheritanceColon(ASTNode colon) {
-        for (ASTNode previous = previousLeaf(colon); previous != null; previous = previousLeaf(previous)) {
-            if (previous.getElementType() == TokenType.WHITE_SPACE && containsNewline(previous.getText())) return false;
-            if (previous.getElementType() == McfppTokenTypes.SEMICOLON ||
-                    previous.getElementType() == McfppTokenTypes.LEFT_BRACE ||
-                    previous.getElementType() == McfppTokenTypes.RIGHT_BRACE) return false;
-            String text = previous.getText();
-            if (text.equals("data") || text.equals("object")) return true;
-            if (text.equals("import") || text.equals("namespace")) return false;
-        }
-        return false;
     }
 
     private static boolean isForeachColon(ASTNode colon) {
@@ -318,10 +306,6 @@ final class McfppFormattingBlock extends AbstractBlock {
             current = current.getTreeParent();
         }
         return null;
-    }
-
-    private static boolean containsNewline(String text) {
-        return text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0;
     }
 
     @Override

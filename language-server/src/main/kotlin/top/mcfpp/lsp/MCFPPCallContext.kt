@@ -127,20 +127,15 @@ internal object MCFPPCallContextFinder {
             headEnd = genericOpen
             index = skipWhitespaceBackward(text, headEnd - 1)
         }
-        if (index < 0 || !isIdentifierPart(text[index])) {
-            return null
-        }
-
         val nameEnd = index + 1
-        while (index >= 0 && isIdentifierPart(text[index])) {
-            index -= 1
-        }
-        val name = text.substring(index + 1, nameEnd)
-        if (name in nonCallKeywords) {
+        val start = text.sourceIdentifierStart(nameEnd) ?: return null
+        val spelling = text.substring(start, nameEnd)
+        val name = sourceIdentifier(spelling) ?: return null
+        if (spelling in nonCallKeywords) {
             return null
         }
 
-        val beforeName = skipWhitespaceBackward(text, index)
+        val beforeName = skipWhitespaceBackward(text, start - 1)
         val separator = text.getOrNull(beforeName)?.takeIf { it == '.' || it == ':' }
         val qualifier = separator?.let {
             if (it == '.') return@let top.mcfpp.language.MemberExpressions.receiverBefore(text, beforeName)

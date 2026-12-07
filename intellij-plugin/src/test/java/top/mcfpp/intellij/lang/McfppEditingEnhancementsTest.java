@@ -83,6 +83,23 @@ public final class McfppEditingEnhancementsTest extends BasePlatformTestCase {
         assertEquals("func main() { library:compute(); }", myFixture.getFile().getText());
     }
 
+    public void testImportCompletionOffersNamespaceAndSymbols() {
+        myFixture.addFileToProject("widgets.mcfpp", "namespace sample.widgets\ndata Widget {}\ndata Window {}");
+        myFixture.configureByText(McfppFileType.INSTANCE, "import sample.wid<caret>\n");
+        var namespaces = complete();
+        if (namespaces != null) select(namespaces, "sample.widgets:", "namespace");
+        myFixture.checkResult("import sample.widgets:<caret>\n");
+
+        myFixture.configureByText(McfppFileType.INSTANCE, "import sample.widgets:Wi<caret>\n");
+        var names = complete();
+        assertNotNull(names);
+        assertTrue(Arrays.stream(names).anyMatch(item -> item.getLookupString().equals("Window")));
+        myFixture.getLookup().setCurrentItem(Arrays.stream(names)
+                .filter(item -> item.getLookupString().equals("Widget")).findFirst().orElseThrow());
+        myFixture.finishLookup(Lookup.NORMAL_SELECT_CHAR);
+        myFixture.checkResult("import sample.widgets:Widget<caret>\n");
+    }
+
     public void testOptimizeImportsPreservesCommentsAliasesAndVersionBranches() {
         String source = """
                 // file header
@@ -269,7 +286,7 @@ public final class McfppEditingEnhancementsTest extends BasePlatformTestCase {
                 .declarationAt(target.getTextOffset()).kind());
     }
 
-    public void testLspFiltersOnlyOwnedUndefinedDiagnosticsAndRestoresDisabledInspection() {
+    public void testLspOwnsUndefinedDiagnosticsRegardlessOfNativeInspectionSetting() {
         myFixture.enableInspections(McfppUnresolvedReferenceInspection.class);
         myFixture.configureByText(McfppFileType.INSTANCE, "func main() { mis<caret>sing(); }");
         ready();
@@ -278,18 +295,19 @@ public final class McfppEditingEnhancementsTest extends BasePlatformTestCase {
         undefined.setCode(McfppUnresolvedReferenceInspection.DIAGNOSTIC_CODE);
         var holder = new AnnotationHolderImpl(new AnnotationSession(myFixture.getFile()), false);
         var support = new McfppLspDiagnosticsSupport();
-        support.createAnnotation(holder, undefined, TextRange.from(offset, 7), List.of());
-        assertEmpty(holder);
+        holder.runAnnotatorWithContext(myFixture.getFile().findElementAt(offset), (element, annotations) ->
+                support.createAnnotation(annotations, undefined, TextRange.from(offset, 7), List.of()));
+        assertEquals(1, holder.size());
         myFixture.disableInspections(new McfppUnresolvedReferenceInspection());
         // Run the annotation builder in its normal PSI context.
         holder.runAnnotatorWithContext(myFixture.getFile().findElementAt(offset), (element, annotations) ->
                 support.createAnnotation(annotations, undefined, TextRange.from(offset, 7), List.of()));
-        assertEquals(1, holder.size());
+        assertEquals(2, holder.size());
         myFixture.enableInspections(McfppUnresolvedReferenceInspection.class);
         undefined.setCode("mcfpp.some-other-diagnostic");
         holder.runAnnotatorWithContext(myFixture.getFile().findElementAt(offset), (element, annotations) ->
                 support.createAnnotation(annotations, undefined, TextRange.from(offset, 7), List.of()));
-        assertEquals(2, holder.size());
+        assertEquals(3, holder.size());
     }
 
     public void testCreateFunctionUsesConfiguredIndentAndCanBeUndone() {
@@ -345,7 +363,7 @@ public final class McfppEditingEnhancementsTest extends BasePlatformTestCase {
         myFixture.configureByText(McfppFileType.INSTANCE, "func main() { dependencyFunction(); }");
         ready();
         assertEquals(0, undefinedCount());
-        assertFalse(McfppUnresolvedReferenceInspection.ownsDiagnostic(
+        assertFalse(McfppUnresolvedReferenceInspection.canCheck(
                 myFixture.getFile().findElementAt(myFixture.getFile().getText().indexOf("dependencyFunction"))));
     }
 

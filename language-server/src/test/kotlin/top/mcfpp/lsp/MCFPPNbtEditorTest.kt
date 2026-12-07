@@ -18,6 +18,11 @@ class MCFPPNbtEditorTest {
     fun `merge resolves on variables and literals and reports a missing argument`() {
         val source = """
             import mcfpp.minecraft.entity:*
+            const inferredCompound = {
+                Item: { id: "minecraft:stone", count: 1 },
+                Age: -32768s
+            }
+            const typedCompound: nbt = { Age: -32768s }
             entity StoneDisplay: BlockDisplay {
                 override func summon(d: nbt): EntityRef<BlockDisplay> {
                     return super.summon({ item: { id: "minecraft:stone", count: 1 } }.merge(d))
@@ -32,6 +37,8 @@ class MCFPPNbtEditorTest {
                 inferred.merge(d)
                 var literalInferred = {foo: 1}.merge(d)
                 literalInferred.merge(d)
+                inferredCompound.merge({ Tags: ["pool_probe.just"] })
+                typedCompound.merge({ Age: 1s })
                 d.merge()
             }
         """.trimIndent()
@@ -52,7 +59,8 @@ class MCFPPNbtEditorTest {
             service.didOpen(DidOpenTextDocumentParams(TextDocumentItem(uri, "mcfpp", 1, source)))
             val errors = assertNotNull(messages.poll(30, TimeUnit.SECONDS)).diagnostics.filter { it.severity == DiagnosticSeverity.Error }
             assertEquals(listOf("Argument count mismatch for `merge`: expected 1, found 0"), errors.map { it.message })
-            for (call in listOf("}.merge(d)", "d.merge({extra", "inferred.merge(d)", "literalInferred.merge(d)")) {
+            for (call in listOf("}.merge(d)", "d.merge({extra", "inferred.merge(d)", "literalInferred.merge(d)",
+                "inferredCompound.merge({", "typedCompound.merge({")) {
                 val member = position(source, call, call.indexOf(".merge") + 1)
                 val completions = service.completion(CompletionParams(TextDocumentIdentifier(uri), member)).get()
                 assertTrue((completions.left ?: completions.right.items).any { it.label == "merge" }, call)

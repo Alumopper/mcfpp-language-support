@@ -95,6 +95,20 @@ public final class McfppRenderIntegrationTest extends BasePlatformTestCase {
         catch(IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("Select one")); }
     }
 
+    public void testManualRunUsesTheCompilerEntrypoint() throws Exception {
+        var metadata = com.google.gson.JsonParser.parseString("""
+                {"schema":2,"entrypoints":{"dio:preview":"mcfpp:run/dio/preview"}}
+                """).getAsJsonObject();
+        assertEquals("mcfpp:run/dio/preview", McfppRenderSession.resolveEntry(metadata, "dio:preview"));
+        assertEquals("mcfpp:run/dio/preview", McfppRenderSession.resolveEntry(metadata, ""));
+        try {
+            McfppRenderSession.resolveEntry(metadata, "dio:helper");
+            fail("An unannotated source function was accepted");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("@Run"));
+        }
+    }
+
     public void testEditorUpdatesRenderControlsAndPersistsTarget() throws Exception {
         var configuration=configuration(McfppTask.BUILD);
         var editor=new McfppRunSettingsEditor(getProject());

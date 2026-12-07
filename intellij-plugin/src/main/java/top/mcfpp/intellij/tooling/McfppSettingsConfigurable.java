@@ -31,7 +31,7 @@ public final class McfppSettingsConfigurable implements SearchableConfigurable {
         panel = new JPanel(new GridBagLayout());
         var constraints = new GridBagConstraints();
         constraints.gridx=0; constraints.gridy=0; constraints.anchor=GridBagConstraints.WEST; constraints.insets=com.intellij.util.ui.JBUI.insets(2,0,2,8);
-        add("Compiler JAR:", "Leave blank to use the bundled compiler.", compiler, constraints, false);
+        add("Compiler JAR:", "Use Reload MCFPP API in the MCFPP tool window after updating this JAR. Leave blank to use the bundled compiler.", compiler, constraints, false);
         add("JDK 25 home:", "Used by the compiler, MNI, debugger and language server.", java, constraints, true);
         add("Node.js executable:", "Node.js 20 or newer. Leave blank to use PATH.", node, constraints, false);
         add("DSB Java override:", "Leave blank to use the selected JDK.", dps, constraints, false);

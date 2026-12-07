@@ -25,10 +25,10 @@ public final class McfppLexer extends LexerBase {
     );
     private static final Set<String> TYPE_KEYWORDS = Set.of(
             "vec", "int", "bool", "byte", "short", "long", "float", "double", "selector", "string",
-            "text", "nbt", "any", "void", "list", "map", "dict", "type", "Type", "ByteArray", "IntArray", "LongArray", "ScoreRef", "NBTRef", "EntityRef"
+            "text", "nbt", "any", "void", "list", "map", "dict", "type", "Type", "ByteArray", "IntArray", "LongArray", "ScoreRef", "NBTRef", "NBTView", "EntityRef"
     );
     private static final Set<String> KEYWORDS = Set.of(
-            "this", "super", "as", "from"
+            "this", "super", "as", "is", "from"
     );
     private static final String[] MULTI_CHARACTER_OPERATORS = {
             "...", "++", "--", "&&", "||", "+=", "-=", "*=", "/=", "%=", "=>", "->", "..", "::",
@@ -230,6 +230,15 @@ public final class McfppLexer extends LexerBase {
             return;
         }
 
+        if (current == '`') {
+            tokenEnd = consumeWhile(tokenStart + 1, c -> c != '`' && c != '\r' && c != '\n' && c != '\0');
+            boolean closed = tokenEnd < bufferEnd && buffer.charAt(tokenEnd) == '`';
+            boolean nonempty = tokenEnd > tokenStart + 1;
+            if (closed) tokenEnd++;
+            tokenType = closed && nonempty ? McfppTokenTypes.IDENTIFIER : McfppTokenTypes.BAD_CHARACTER;
+            return;
+        }
+
         if (Character.isDigit(current)) {
             tokenEnd = consumeNumber(tokenStart);
             tokenType = McfppTokenTypes.NUMBER;
@@ -290,19 +299,12 @@ public final class McfppLexer extends LexerBase {
         if (CONTROL_KEYWORDS.contains(text)) return McfppTokenTypes.CONTROL_KEYWORD;
         if (DECLARATION_KEYWORDS.contains(text)) return McfppTokenTypes.DECLARATION_KEYWORD;
         if (MODIFIER_KEYWORDS.contains(text)) return McfppTokenTypes.MODIFIER_KEYWORD;
-        if (TYPE_KEYWORDS.contains(text) || text.startsWith("vec") && text.length() > 3 && digitsOnly(text, 3)) {
+        if (TYPE_KEYWORDS.contains(text) || top.mcfpp.language.VectorTypes.isSpelling(text)) {
             return McfppTokenTypes.TYPE_KEYWORD;
         }
         if (text.equals("true") || text.equals("false")) return McfppTokenTypes.BOOLEAN_LITERAL;
         if (text.equals("null")) return McfppTokenTypes.NULL_LITERAL;
         return KEYWORDS.contains(text) ? McfppTokenTypes.KEYWORD : McfppTokenTypes.IDENTIFIER;
-    }
-
-    private static boolean digitsOnly(String text, int start) {
-        for (int index = start; index < text.length(); index++) {
-            if (!Character.isDigit(text.charAt(index))) return false;
-        }
-        return true;
     }
 
     private boolean isAtLineStart(int offset) {

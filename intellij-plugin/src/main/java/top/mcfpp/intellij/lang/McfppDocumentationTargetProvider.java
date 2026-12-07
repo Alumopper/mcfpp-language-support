@@ -75,6 +75,8 @@ public final class McfppDocumentationTargetProvider implements DocumentationTarg
         PsiElement element = file.findElementAt(safeOffset);
         if (element == null && safeOffset > 0) element = file.findElementAt(safeOffset - 1);
         if (element == null) return List.of();
+        var projection = McfppTemplateLiterals.projectedField(element);
+        if (projection != null) return List.of(new McfppDocumentationTarget(projection, element));
         List<DocumentationTarget> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (PsiReference reference : element.getReferences()) {
@@ -105,11 +107,24 @@ public final class McfppDocumentationTargetProvider implements DocumentationTarg
         private final SmartPsiElementPointer<PsiFile> filePointer;
         private final String symbolName;
         private final int symbolOffset;
+        private final @Nullable SmartPsiElementPointer<PsiElement> projectionUse;
+        private final McfppTemplateLiterals.@Nullable Field projection;
 
         private McfppDocumentationTarget(PsiFile file, McfppSymbol symbol) {
+            this(file, symbol, null, null);
+        }
+
+        private McfppDocumentationTarget(McfppTemplateLiterals.Field projection, PsiElement usage) {
+            this(projection.file(), projection.symbol(), projection, usage);
+        }
+
+        private McfppDocumentationTarget(PsiFile file, McfppSymbol symbol,
+                                         McfppTemplateLiterals.@Nullable Field projection, @Nullable PsiElement usage) {
             this.filePointer = SmartPointerManager.createPointer(file);
             this.symbolName = symbol.name();
             this.symbolOffset = symbol.nameOffset();
+            this.projection = projection;
+            this.projectionUse = usage == null ? null : SmartPointerManager.createPointer(usage);
         }
 
         @Override
@@ -117,7 +132,13 @@ public final class McfppDocumentationTargetProvider implements DocumentationTarg
             SmartPsiElementPointer<PsiFile> pointer = filePointer;
             String name = symbolName;
             int offset = symbolOffset;
+            var usage = projectionUse;
             return () -> {
+                if (usage != null) {
+                    PsiElement element = usage.getElement();
+                    var field = element == null ? null : McfppTemplateLiterals.projectedField(element);
+                    return field == null ? null : new McfppDocumentationTarget(field, element);
+                }
                 PsiFile file = pointer.getElement();
                 if (!(file instanceof McfppFile)) return null;
                 McfppSymbol symbol = restoreSymbol(file, name, offset);
@@ -128,7 +149,7 @@ public final class McfppDocumentationTargetProvider implements DocumentationTarg
         @Override
         public @NotNull TargetPresentation computePresentation() {
             McfppSymbol symbol = currentSymbol();
-            String text = symbol == null ? symbolName : symbol.signature();
+            String text = symbol == null ? symbolName : signature(symbol);
             TargetPresentationBuilder builder = TargetPresentation.builder(text)
                     .icon(symbol == null ? McfppIcons.FILE : McfppCompletionContributor.icon(symbol.kind()));
             if (symbol != null && !symbol.namespace().isEmpty()) builder.locationText(symbol.namespace());
@@ -147,7 +168,7 @@ public final class McfppDocumentationTargetProvider implements DocumentationTarg
         @Override
         public @Nullable String computeDocumentationHint() {
             McfppSymbol symbol = currentSymbol();
-            return symbol == null ? null : "<code>" + escape(symbol.signature()) + "</code>";
+            return symbol == null ? null : "<code>" + escape(signature(symbol)) + "</code>";
         }
 
         @Override
@@ -155,12 +176,17 @@ public final class McfppDocumentationTargetProvider implements DocumentationTarg
             McfppSymbol symbol = currentSymbol();
             if (symbol == null) return null;
             return McfppQuickDocumentation.render(filePointer.getProject(), new McfppDocumentationData(
-                    symbol.signature(), symbol.documentation(), symbol.namespace(), symbol.owner(), null, null));
+                    signature(symbol), symbol.documentation(), symbol.namespace(), symbol.owner(), null, null));
         }
 
         private @Nullable McfppSymbol currentSymbol() {
+            if (projection != null) return projection.symbol();
             PsiFile file = filePointer.getElement();
             return file instanceof McfppFile ? restoreSymbol(file, symbolName, symbolOffset) : null;
+        }
+
+        private String signature(McfppSymbol symbol) {
+            return projection == null ? symbol.signature() : McfppNames.spelling(symbol.name()) + ": " + projection.type();
         }
 
         private static @Nullable McfppSymbol restoreSymbol(PsiFile file, String name, int oldOffset) {

@@ -32,7 +32,7 @@ class MCFPPBuiltinMemberEditorTest {
                 .left.mapTo(hashSetOf()) { it.label }
         }
         val dot = source.substringBefore("    ref.tryRead") + "    ref.\n}"
-        assertEquals(setOf("tryRead", "set", "let", "also"), check(dot, "ref.", 2))
+        assertEquals(setOf("tryRead", "set", "let", "also", "copyFrom", "remove", "path", "view"), check(dot, "ref.", 2))
         for ((index, expression) in listOf("print(", "print(in)", "print(inp)").withIndex()) {
             val text = source.replace("print(input)", expression)
             assertTrue("input" in check(text, expression.removeSuffix(")"), index + 3), text)
@@ -44,6 +44,7 @@ class MCFPPBuiltinMemberEditorTest {
     @Test fun builtinsExposeDocumentationDeclarationsAndRuntimeRestrictions() = withServer { server, document ->
         val service = server.textDocumentService
         val macros = mapOf("map" to "mapList", "filter" to "filterList", "fold" to "foldList")
+        val nativeNames = mapOf("tryRead" to "tryReadNbt")
         val signatures = mapOf(
             "add" to "add(int)",
             "fold" to "fold(initial: int, operation: (int, int) -> int): int",
@@ -69,10 +70,10 @@ class MCFPPBuiltinMemberEditorTest {
             }
             val location = service.definition(DefinitionParams(document, at)).get(10, TimeUnit.SECONDS).left.single()
             assertTrue(location.uri.endsWith(if (name in macros) "collections.mcfpp" else ".kt"), location.toString())
-            assertEquals(name, sourceAt(location))
+            assertEquals(nativeNames[name] ?: name, sourceAt(location))
             val implementation = service.implementation(ImplementationParams(document, at)).get(10, TimeUnit.SECONDS).left.single()
             assertTrue(implementation.uri.endsWith(if (name in macros) "CollectionMacros.kt" else ".kt"))
-            assertEquals(macros[name] ?: name, sourceAt(implementation))
+            assertEquals(macros[name] ?: nativeNames[name] ?: name, sourceAt(implementation))
         }
         val runtime = "func main(value: string) { print(value.length()) }"
         service.didChange(DidChangeTextDocumentParams(VersionedTextDocumentIdentifier(document.uri, 2),
@@ -168,7 +169,8 @@ class MCFPPBuiltinMemberEditorTest {
         assertEquals(document.uri, link("say ${'$'}{valu", "value").targetUri)
         assertEquals(document.uri, link("values.map { i", "it").targetUri)
         assertTrue(link(".ma", "map").targetUri.endsWith("collections.mcfpp"))
-        assertTrue(link(".tryRe", "tryRead").targetUri.endsWith("ReferenceReadCallbacks.kt"))
+        val reader = link(".tryRe", "tryRead")
+        assertTrue(reader.targetUri.endsWith("ReferenceData.kt"), reader.targetUri)
 
         var line = 0
         var column = 0

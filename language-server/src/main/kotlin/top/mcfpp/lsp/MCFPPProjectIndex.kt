@@ -6,6 +6,8 @@ import com.google.gson.JsonParser
 import org.eclipse.lsp4j.SymbolKind
 import top.mcfpp.language.VersionPreprocessor
 import top.mcfpp.language.ProjectConfiguration
+import top.mcfpp.language.AnnotationCatalog
+import top.mcfpp.language.CompilerEditorResources
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.FileVisitResult
@@ -35,7 +37,9 @@ data class MCFPPProjectConfig(
     val dataPath: Path = root.resolve("src/main/resources/data"),
     val assetsPath: Path = root.resolve("src/main/resources/assets"),
     val entrypoints: Map<String, String> = emptyMap(),
+    val annotations: List<AnnotationCatalog.Entry> = emptyList(),
     val packs: List<top.mcfpp.api.resources.VanillaPacks.Dependency> = emptyList(),
+    val implicitNamespaces: List<String> = ProjectConfiguration.DEFAULT_IMPLICIT_NAMESPACES,
 )
 
 data class MCFPPProjectSnapshot(
@@ -90,13 +94,18 @@ class MCFPPProjectIndex {
     private var workspaceRoots: List<Path> = emptyList()
 
     @Volatile
+    internal var hasUsableWorkspaceRoots = false
+        private set
+
+    @Volatile
     private var snapshot: MCFPPProjectSnapshot = MCFPPProjectSnapshot()
 
     @Volatile
     private var resourceIndexes = emptyMap<MCFPPProjectConfig, MCFPPResourceIndex>()
 
     private var workspaceFileCache: Map<Path, CachedWorkspaceAnalysis> = emptyMap()
-    private var projectLibraryCache: Map<Path, CachedProjectLibraries> = emptyMap()
+    private var indexedCompiler: MCFPPCompilerArchive? = null
+    @Volatile private var projectLibraryCache: Map<Path, CachedProjectLibraries> = emptyMap()
 
     fun setWorkspaceRoots(rootUris: List<String>) {
         workspaceRoots = rootUris.mapNotNull(::uriToPath).distinct()
@@ -104,7 +113,16 @@ class MCFPPProjectIndex {
 
     @Synchronized
     fun refresh(openDocuments: Map<String, String>): MCFPPProjectSnapshot {
-        val projects = workspaceRoots.flatMap(::discoverProjects)
+        val compiler = MCFPPValueMembers.archive
+        if (compiler != indexedCompiler) {
+            indexedCompiler = compiler
+            workspaceFileCache = emptyMap()
+            projectLibraryCache = emptyMap()
+        }
+        val roots = workspaceRoots.filter { it.isDirectory() }
+        hasUsableWorkspaceRoots = roots.isNotEmpty()
+        val projects = if (hasUsableWorkspaceRoots) roots.flatMap(::discoverProjects) else openDocuments.keys
+            .mapNotNull(::uriToPath).mapNotNull(ProjectConfiguration::find).distinct().map(::parseConfig)
         val fileAnalyses = linkedMapOf<String, MCFPPDocumentAnalysis>()
         val nextFileCache = linkedMapOf<Path, CachedWorkspaceAnalysis>()
         val nextLibraryCache = linkedMapOf<Path, CachedProjectLibraries>()
@@ -217,6 +235,12 @@ class MCFPPProjectIndex {
         return sourceProject(uri)?.targetVersion ?: VersionPreprocessor.DEFAULT_VERSION
     }
 
+    internal fun entitySchemasForUri(uri: String): List<MCFPPSymbol>? {
+        val project = sourceProject(uri) ?: return null
+        val path = (project.configFile ?: project.root).toAbsolutePath().normalize()
+        return projectLibraryCache[path]?.symbols?.filter(MCFPPSymbol::isEntitySchemaSymbol)
+    }
+
     fun isRelevantWorkspaceChange(uri: String): Boolean {
         val path = uriToPath(uri)?.toAbsolutePath()?.normalize() ?: return false
         val indexedProjects = resourceIndexes.keys
@@ -295,9 +319,13 @@ class MCFPPProjectIndex {
         val model = runCatching { JsonParser.parseString(modelFile.readText()).asJsonObject }.getOrNull()
         val libraries = model?.artifactPaths("libraries").orEmpty()
         val nativeArtifacts = model?.artifactPaths("plugins").orEmpty()
+        val registered = config.root().resolve(".mcfpp/annotations.json")
+        val annotations = runCatching { Files.newBufferedReader(registered).use(AnnotationCatalog::read) }.getOrDefault(emptyList()) +
+            runCatching { Files.newBufferedReader(modelFile).use(AnnotationCatalog::readProjectModel) }.getOrDefault(emptyList())
         return MCFPPProjectConfig(configFile, config.root(), config.sourcePath(), config.namespace(),
             config.includes() + libraries, config.jars(), config.targetPath(), config.ignoreStdLib(), config.version(),
-            nativeArtifacts, config.dataPath(), config.assetsPath(), config.entrypoints(), packs = config.packs())
+            nativeArtifacts, config.dataPath(), config.assetsPath(), config.entrypoints(), annotations,
+            packs = config.packs(), implicitNamespaces = config.implicitNamespaces())
     }
 
     private fun JsonObject.artifactPaths(key: String): List<Path> =
@@ -347,10 +375,10 @@ class MCFPPProjectIndex {
             addAll(contextEntries)
             if (!project.ignoreStdLib) {
                 addAll(MCFPPEntityBuiltins.symbols(project.configFile?.toUri()?.toString() ?: project.root.toUri().toString()))
-                addAll(MCFPPNbtBuiltins.symbols(project.configFile?.toUri()?.toString() ?: project.root.toUri().toString()))
                 val stdlibBytes = readStdlibIndexBytes(project.targetVersion)
                 if (stdlibBytes != null) {
-                    addAll(librarySymbols(stdlibBytes, project.configFile?.toUri()?.toString() ?: "", true))
+                    val declarations = librarySymbols(stdlibBytes, project.configFile?.toUri()?.toString() ?: "", true)
+                    addAll(MCFPPEntitySchemaSources.withLocations(declarations, project.targetVersion))
                 }
             }
             (project.includes + project.jars).distinct().forEach { path ->
@@ -412,7 +440,9 @@ class MCFPPProjectIndex {
 
     private fun librarySignature(project: MCFPPProjectConfig): String {
         return buildList {
+            add("compiler=${MCFPPValueMembers.archive}")
             add("stdlib=${!project.ignoreStdLib}")
+            if (!project.ignoreStdLib) add("target=${project.targetVersion}")
             (project.includes + project.jars + project.nativeArtifacts)
                 .map { it.toAbsolutePath().normalize() }
                 .distinct()
@@ -449,22 +479,9 @@ class MCFPPProjectIndex {
 
 
     private fun readStdlibIndexBytes(targetVersion: String): ByteArray? {
-        val loader = this@MCFPPProjectIndex.javaClass.classLoader
-        val resource = loader.getResource("datapack/targets/$targetVersion/bin.mclib")
-            ?: loader.getResource("datapack/bin.mclib")
-        if (resource != null) {
-            return resource.openStream().use { it.readBytes() }
-        }
-        val externalJar = System.getProperty("mcfpp.stdlib.jar")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val jarPath = Paths.get(externalJar)
-        if (!jarPath.isRegularFile()) return null
-        return runCatching {
-            ZipFile(jarPath.toFile()).use { zip ->
-                val entry = zip.getEntry("datapack/targets/$targetVersion/bin.mclib")
-                    ?: zip.getEntry("datapack/bin.mclib")
-                entry?.let { zip.getInputStream(it).use { stream -> stream.readBytes() } }
-            }
-        }.getOrNull()
+        val resource = CompilerEditorResources.open("datapack/targets/$targetVersion/bin.mclib")
+            ?: CompilerEditorResources.open("datapack/bin.mclib")
+        return resource?.use { it.readBytes() }
     }
 
     private fun resolveProjectPath(root: Path, rawPath: String): Path {

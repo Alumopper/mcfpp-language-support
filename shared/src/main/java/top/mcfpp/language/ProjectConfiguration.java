@@ -15,7 +15,9 @@ import java.util.*;
 public record ProjectConfiguration(Path file, Path root, Path sourcePath, Path dataPath, Path targetPath,
         String namespace, String version, boolean mniEnabled, boolean ignoreStdLib,
         List<Path> includes, List<Path> jars, Path assetsPath, Map<String, String> entrypoints, List<String> resourceOverrides,
-        List<VanillaPacks.Dependency> packs) {
+        List<VanillaPacks.Dependency> packs, List<String> implicitNamespaces) {
+    public static final List<String> DEFAULT_IMPLICIT_NAMESPACES = List.of("mcfpp.lang", "mcfpp.sys", "mcfpp");
+
     public static Path find(Path location) {
         Path cursor = location.toAbsolutePath().normalize();
         if (!Files.isDirectory(cursor)) cursor = cursor.getParent();
@@ -55,7 +57,8 @@ public record ProjectConfiguration(Path file, Path root, Path sourcePath, Path d
                 paths(root, merge(values.get("jar"), values.get("jars"))),
                 base.resolve(string(values, "assetsPath", "src/main/resources/assets")).normalize(),
                 entries(values.get("entrypoints")), strings(values.get("resourceOverrides")),
-                VanillaPacks.dependencies(values.get("packs"), base));
+                VanillaPacks.dependencies(values.get("packs"), base),
+                values.containsKey("stdNamespace") ? strings(values.get("stdNamespace")) : DEFAULT_IMPLICIT_NAMESPACES);
     }
 
     public String namespaceFor(Path source) {

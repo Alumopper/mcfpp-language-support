@@ -73,9 +73,9 @@ class MCFPPCompositionEditorTest {
         """.trimIndent()
         check(source) { service, uri, diagnostics ->
             assertTrue(diagnostics.none { it.severity == DiagnosticSeverity.Error }, diagnostics.joinToString("\n") { it.message })
-            assertEquals(setOf("common", "left", "right", "let", "also"), complete(service, uri, source, "both."))
-            assertEquals(setOf("common", "let", "also"), complete(service, uri, source, "either."))
-            assertEquals(setOf("x", "y", "let", "also"), complete(service, uri, source, "shape."))
+            assertEquals(setOf("common", "left", "right", "let", "also", "merge"), complete(service, uri, source, "both."))
+            assertEquals(setOf("common", "let", "also", "merge"), complete(service, uri, source, "either."))
+            assertEquals(setOf("x", "y", "let", "also", "merge"), complete(service, uri, source, "shape."))
         }
     }
     @Test fun `optional operations retain member types through assertions and fallbacks`() {
@@ -89,7 +89,7 @@ class MCFPPCompositionEditorTest {
         """.trimIndent()
         check(source) { service, uri, diagnostics ->
             assertTrue(diagnostics.none { it.severity == DiagnosticSeverity.Error }, diagnostics.joinToString("\n") { it.message })
-            assertEquals(setOf("value", "let", "also"), complete(service, uri, source, "h.child?."))
+            assertEquals(setOf("value", "let", "also", "merge"), complete(service, uri, source, "h.child?."))
         }
     }
     @Test fun `literal contracts allow extra fields require initialized fields and accept shorthand`() {

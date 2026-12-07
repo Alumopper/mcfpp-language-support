@@ -55,7 +55,8 @@ record McfppCallContext(
             readOnlyOpen = findReadOnlyOpen(readOnlyClose);
             callee = readOnlyOpen == null ? null : previousCodeLeaf(readOnlyOpen);
         }
-        if (callee == null || type(callee) != McfppTokenTypes.IDENTIFIER) return null;
+        if (callee == null || type(callee) != McfppTokenTypes.IDENTIFIER &&
+                !(type(callee) == McfppTokenTypes.TYPE_KEYWORD && top.mcfpp.language.VectorTypes.isSpelling(callee.getText()))) return null;
         if (McfppFileModels.get(file).declarationAt(callee.getTextOffset()) != null) return null;
         return new McfppCallContext(
                 callee,

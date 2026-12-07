@@ -26,7 +26,7 @@ final class McfppImportQuickFix extends LocalQuickFixOnPsiElement {
     static void apply(McfppFile file, PsiElement identifier, McfppImportManager.ImportCandidate candidate) {
         if (!identifier.isValid() || !McfppUnresolvedReferenceInspection.isUnqualified(identifier) ||
                 McfppUnresolvedReferenceInspection.isResolved(identifier) ||
-                !McfppImportManager.candidates(file, identifier.getText()).contains(candidate)) return;
+                !McfppImportManager.candidates(file, McfppNames.canonical(identifier.getText())).contains(candidate)) return;
         PsiDocumentManager manager = PsiDocumentManager.getInstance(file.getProject());
         Document document = manager.getDocument(file);
         if (document == null) return;
@@ -34,8 +34,8 @@ final class McfppImportQuickFix extends LocalQuickFixOnPsiElement {
         String reference = McfppImportManager.referenceText(file, candidate, offset);
         document.replaceString(offset, offset + identifier.getTextLength(), reference);
         manager.commitDocument(document);
-        if (!reference.contains(":") && !McfppFileModels.get(file)
-                .importExposes(candidate.namespace(), candidate.name(), reference)) {
+        if (McfppTypes.lastTokenOffset(reference, McfppTokenTypes.COLON) < 0 && !McfppFileModels.get(file)
+                .importExposes(candidate.namespace(), candidate.name(), McfppNames.canonical(reference))) {
             McfppImportManager.insertImport(document, candidate.namespace(), candidate.name());
             manager.commitDocument(document);
         }

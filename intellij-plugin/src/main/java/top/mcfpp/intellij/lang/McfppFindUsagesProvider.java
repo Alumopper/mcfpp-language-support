@@ -1,10 +1,12 @@
 package top.mcfpp.intellij.lang;
 
 import com.intellij.lang.cacheBuilder.DefaultWordsScanner;
+import com.intellij.lang.cacheBuilder.WordOccurrence;
 import com.intellij.lang.cacheBuilder.WordsScanner;
 import com.intellij.lang.findUsages.FindUsagesProvider;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.tree.TokenSet;
+import com.intellij.util.Processor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -16,7 +18,26 @@ public final class McfppFindUsagesProvider implements FindUsagesProvider {
                 TokenSet.create(McfppTokenTypes.IDENTIFIER),
                 TokenSet.create(McfppTokenTypes.COMMENT, McfppTokenTypes.DOC_COMMENT, McfppTokenTypes.VERSION_DIRECTIVE),
                 TokenSet.create(McfppTokenTypes.STRING)
-        );
+        ) {
+            @Override
+            public int getVersion() {
+                return super.getVersion() + 1;
+            }
+
+            @Override
+            public void processWords(@NotNull CharSequence text, @NotNull Processor<? super WordOccurrence> processor) {
+                super.processWords(text, occurrence -> {
+                    int start = occurrence.getStart(), end = occurrence.getEnd();
+                    if (occurrence.getKind() != WordOccurrence.Kind.CODE || end <= start + 2 ||
+                            text.charAt(start) != '`' || text.charAt(end - 1) != '`') return processor.process(occurrence);
+                    // Search indexes need both the canonical identifier and the individual words in it.
+                    var kind = occurrence.getKind();
+                    occurrence.init(text, start + 1, end - 1, kind);
+                    return processor.process(occurrence) &&
+                            stripWords(processor, text, start + 1, end - 1, kind, occurrence, false);
+                });
+            }
+        };
     }
 
     @Override

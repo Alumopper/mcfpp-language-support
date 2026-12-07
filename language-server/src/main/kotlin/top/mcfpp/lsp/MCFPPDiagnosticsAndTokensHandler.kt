@@ -31,10 +31,11 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
         return SemanticTokens(encodeSemanticTokens(entries))
     }
 
-    fun collectDiagnostics(document: MCFPPDocumentAnalysis): List<Diagnostic> {
+    fun collectDiagnostics(document: MCFPPDocumentAnalysis, checkCurrent: () -> Unit = {}): List<Diagnostic> {
         val diagnostics = mutableListOf<Diagnostic>()
         diagnostics += document.parserDiagnostics
-        document.symbols
+        diagnostics += workspace.annotations.diagnostics(document)
+        document.symbols.filterNot { it.kind == SymbolKind.EnumMember }
             .groupBy(::duplicateDeclarationKey)
             .values
             .filter { duplicates -> duplicates.size > 1 }
@@ -49,9 +50,16 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
                 }
             }
 
-        diagnostics += collectUndefinedVariableDiagnostics(document)
-        diagnostics += collectInaccessibleMemberDiagnostics(document)
+        val inheritance = MCFPPTemplateInheritance(workspace, document).diagnostics()
+        diagnostics += collectUndefinedVariableDiagnostics(document, checkCurrent).filterNot { reference ->
+            inheritance.any { containsPosition(it.range, reference.range.start) }
+        }
+        diagnostics += inheritance
+        diagnostics += collectInaccessibleMemberDiagnostics(document, checkCurrent)
+        checkCurrent()
         diagnostics += collectTypeDiagnostics(document)
+        diagnostics += workspace.enumCallableDiagnostics(document)
+        diagnostics += workspace.nbtTypeArgumentDiagnostics(document)
         diagnostics += workspace.resources.diagnostics(document)
         document.referenceOccurrencesByName.values.flatten().filter { it.isAssignmentTarget }.forEach {
             val symbol = workspace.resolveReferenceOccurrence(document, it)
@@ -99,9 +107,11 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
                 } else {
                     0
                 }
+                val type = if (!occurrence.isAssignmentTarget && (symbol.kind == SymbolKind.Variable || symbol.kind == SymbolKind.Constant) &&
+                    workspace.narrowedReadType(analysis, symbol, occurrence.range.start) != null) "smartCast" else semanticTokenType(symbol)
                 entriesByRange.putIfAbsent(
                     semanticRangeKey(occurrence.range),
-                    SemanticTokenEntry(occurrence.range, semanticTokenType(symbol), modifiers)
+                    SemanticTokenEntry(occurrence.range, type, modifiers)
                 )
             }
         return entriesByRange.values
@@ -164,26 +174,30 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
         symbol.topLevel, parameterSignatureKey(symbol)
     )
 
-    private fun collectUndefinedVariableDiagnostics(document: MCFPPDocumentAnalysis): List<Diagnostic> {
+    private fun collectUndefinedVariableDiagnostics(document: MCFPPDocumentAnalysis, checkCurrent: () -> Unit): List<Diagnostic> {
         return document.referenceOccurrencesByName.values
+            .asSequence()
             .flatten()
+            .onEach { checkCurrent() }
             .filter { shouldCheckUndefinedReference(document, it) }
             .filterNot { isReferenceResolved(document, it) }
             .distinctBy { UndefinedReferenceKey(it.name, it.range.start.line, it.range.start.character) }
             .map {
+                val spelling = it.namespaceQualifier?.let { qualifier -> "$qualifier:${it.name}" } ?: it.name
                 Diagnostic(
                     it.range,
-                    "Undefined symbol `${it.name}`",
+                    "Undefined symbol `$spelling`",
                     DiagnosticSeverity.Error,
                     "mcfpp"
                 ).apply { setCode("mcfpp.undefined-symbol") }
-            }
+            }.toList()
     }
 
-    private fun collectInaccessibleMemberDiagnostics(document: MCFPPDocumentAnalysis): List<Diagnostic> {
+    private fun collectInaccessibleMemberDiagnostics(document: MCFPPDocumentAnalysis, checkCurrent: () -> Unit): List<Diagnostic> {
         return document.referenceOccurrencesByName.values
             .asSequence()
             .flatten()
+            .onEach { checkCurrent() }
             .mapNotNull { reference ->
                 val receiver = document.receiverBefore(reference.range.end)
                 val matchingMembers = if (receiver != null) {
@@ -219,11 +233,13 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
         val receiver = document.receiverBefore(reference.range.end)
         if (receiver != null) {
             val receiverType = workspace.calls.resolveReceiverTypeAt(document, receiver, reference.range.start) ?: return false
+            if (receiverType.nbtAddressSchema() != null) return false
             if (MCFPPDocumentIndex.isReferenceType(receiverType) && reference.name in setOf("tryRead", "set")) return true
             return workspace.receiverMembers(document, receiver, receiverType, reference.range.start).any { it.name == reference.name } ||
                 workspace.memberSymbolsForType(document, receiverType).any { it.name == reference.name }
         }
-        if (reference.isCall) {
+        if (reference.isCall && workspace.resolveGlobalSymbol(document, reference.name, reference.range.start, reference.namespaceQualifier)
+                ?.kind in TYPE_DEFINITION_SYMBOL_KINDS) {
             return workspace.memberSymbolsForType(document, reference.name)
                 .any { it.kind == SymbolKind.Constructor && it.name == reference.name }
         }
@@ -232,17 +248,21 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
 
     private fun shouldCheckUndefinedReference(document: MCFPPDocumentAnalysis, reference: MCFPPReferenceOccurrence): Boolean {
         if (reference.isNamedArgument) return false
+        val enumOwner = reference.declaredTypePath?.let(MCFPPLiteralTypes::enumMember)?.first
+        if (enumOwner != null && workspace.enumDeclaration(document, enumOwner) != null) return false
         if (document.symbols.any { symbol ->
                 symbol.isNative && symbol.receiverType != null && reference.name in symbol.typeParameters &&
                     isBeforeOrEqual(symbol.fullRange.start, reference.range.start) &&
                     isBeforeOrEqual(reference.range.end, symbol.fullRange.end)
             }) return false
-        if (reference.name in MCFPPDocumentIndex.keywords || reference.name in MCFPPDocumentIndex.builtinValues || reference.name in MCFPPDocumentIndex.builtinTypes || reference.name in MCFPPDocumentIndex.referenceFactories) {
-            return false
-        }
         val line = document.line(reference.range.start.line)
         val start = reference.range.start.character.coerceIn(0, line.length)
         val end = reference.range.end.character.coerceIn(0, line.length)
+        if (reference.namespaceQualifier == null && line.getOrNull(start) != '`' &&
+            (reference.name in MCFPPDocumentIndex.keywords || reference.name in MCFPPDocumentIndex.builtinValues ||
+                reference.name in MCFPPDocumentIndex.builtinTypes || reference.name in MCFPPDocumentIndex.referenceFactories)) {
+            return false
+        }
         val previousChar = line.take(start).trimEnd().lastOrNull()
         val nextChar = line.drop(end).trimStart().firstOrNull()
         if (previousChar == '@') {
@@ -262,13 +282,13 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
     }
 
     private fun collectTypeDiagnostics(document: MCFPPDocumentAnalysis): List<Diagnostic> {
-        val (literals, _) = workspace.templateContext(document)
+        val (literals, schema) = workspace.templateContext(document)
         val checker = workspace.typeChecker(document) { start, end ->
             literals.startingAt(start)?.takeIf { it.close() + 1 == end }?.let { literal ->
                 if (literal.kind() == '{') literals.bestTypes(literal).firstOrNull() else literals.types(literal).firstOrNull()
             }
         }
-        return checker.collectDiagnostics() + literals.diagnostics().map {
+        return checker.collectDiagnostics() + schema.fieldModeDiagnostics(document) + literals.diagnostics().map {
             Diagnostic(Range(offsetToPosition(document.text, it.start()), offsetToPosition(document.text, it.end())),
                 it.message(), DiagnosticSeverity.Error, "mcfpp").apply { code = Either.forLeft("mcfpp.template-literal") }
         }

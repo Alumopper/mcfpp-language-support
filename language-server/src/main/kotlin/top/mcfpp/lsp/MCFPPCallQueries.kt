@@ -12,11 +12,11 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         position: Position
     ): List<MCFPPSymbol> {
         if (context.qualifierSeparator == null) {
+            if (context.argumentGroup == MCFPPArgumentGroup.NORMAL)
+                MCFPPVectors.constructor(context.name, analysis.targetVersion)?.let { return listOf(it) }
             val value = workspace.resolveLocalSymbol(analysis, context.name, position)
-                ?: workspace.visibleGlobalSymbolsForDocument(analysis).firstOrNull {
-                    it.name == context.name && it.kind in setOf(SymbolKind.Variable, SymbolKind.Field)
-                }
-            if (value != null && value.kind in setOf(SymbolKind.Variable, SymbolKind.Field)) {
+                ?: workspace.resolveGlobalSymbol(analysis, context.name, position)
+            if (value != null && value.kind in setOf(SymbolKind.Variable, SymbolKind.Constant, SymbolKind.Field)) {
                 return callableValues(analysis, value, emptySet())
             }
         }
@@ -24,9 +24,11 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
             '.' -> {
                 val receiverType = context.qualifier?.let { resolveReceiverTypeAt(analysis, it, position) }
                     ?: return emptyList()
-                workspace.accessibleMemberSymbolsForType(analysis, receiverType, position).filter { symbol ->
-                    symbol.kind in CALLABLE_SYMBOL_KINDS &&
-                        symbol.name == context.name
+                val members = workspace.accessibleMemberSymbolsForType(analysis, receiverType, position)
+                    .filter { it.name == context.name }
+                members.filter { it.kind in CALLABLE_SYMBOL_KINDS }.ifEmpty {
+                    members.filter { it.kind in setOf(SymbolKind.Field, SymbolKind.Property) }
+                        .flatMap { callableValues(analysis, it, emptySet()) }
                 }
             }
             ':' -> {
@@ -48,12 +50,10 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
                     workspace.visibleGlobalSymbolsForDocument(analysis).filter { symbol ->
                         symbol.kind in CALLABLE_SYMBOL_KINDS &&
                             symbol.name == context.name &&
-                            (
-                                symbol.topLevel ||
-                                    symbol.containerName == currentType ||
-                                    symbol.receiverType == currentType ||
-                                    (symbol.kind == SymbolKind.Constructor && symbol.containerName == context.name)
-                                )
+                            (symbol.containerName == currentType && currentType != null ||
+                                symbol.receiverType == currentType && currentType != null ||
+                                (symbol.topLevel || symbol.kind == SymbolKind.Constructor && symbol.containerName == context.name) &&
+                                workspace.isAccessibleByOriginalName(analysis, symbol))
                     }
                 }
             }
@@ -61,7 +61,8 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         return symbols
             .filter { workspace.isMemberAccessible(analysis, it, position) }
             .filter { symbol ->
-                context.argumentGroup != MCFPPArgumentGroup.READ_ONLY || symbol.parameters.any { it.isReadOnly }
+                context.argumentGroup != MCFPPArgumentGroup.READ_ONLY || symbol.parameters.any { it.isReadOnly } ||
+                    symbol.typeParameters.isNotEmpty()
             }
             .distinctBy { symbolIdentityKey(it) }
             .map(workspace::withNativeMetadata)
@@ -70,32 +71,49 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
     private fun callableValues(analysis: MCFPPDocumentAnalysis, value: MCFPPSymbol, visited: Set<String>): List<MCFPPSymbol> {
         val key = symbolIdentityKey(value)
         if (key in visited) return emptyList()
-        value.functionValue?.let { signature ->
-            val declared = value.initializer?.let { reference -> workspace.visibleGlobalSymbolsForDocument(analysis).firstOrNull { it.name == reference } }
-            val contexts = declared?.contextParameters ?: signature.contextTypes.mapIndexed { index, type -> MCFPPFunctionParameter("context${index + 1}", type) }
-            return listOf(value.copy(parameters = signature.parameters, contextParameters = contexts, typeName = signature.returnType, detail = signature.returnType))
-        }
         val reference = value.initializer?.takeIf { FUNCTION_REFERENCE.matches(it) }
-            ?: return emptyList()
-        val name = reference.substringAfterLast(':')
-        if (':' !in reference) {
-            workspace.resolveLocalSymbol(analysis, name, value.range.start)?.takeIf {
-                it.kind in setOf(SymbolKind.Variable, SymbolKind.Field)
-            }?.let { alias ->
-                return callableValues(analysis, alias, visited + key).map {
-                    value.copy(parameters = it.parameters, typeName = it.typeName, detail = it.detail)
+        val targets = reference?.let {
+            val name = it.substringAfterLast(':')
+            val local = if (':' !in it) workspace.resolveLocalSymbol(analysis, name, value.range.start) else null
+            if (local != null) {
+                if (local.kind in CALLABLE_SYMBOL_KINDS) listOf(local) else callableValues(analysis, local, visited + key)
+            } else {
+                val namespace = it.substringBefore(':', "").takeIf(String::isNotEmpty)
+                    ?.let { qualifier -> resolveNamespaceQualifier(analysis, qualifier) }
+                val imported = analysis.imports.firstOrNull { entry -> entry.alias == name && ':' !in it }
+                workspace.declarationsForDocument(analysis).filter { symbol ->
+                    symbol.kind in CALLABLE_SYMBOL_KINDS && symbol.name == (imported?.importedName ?: name) &&
+                        when {
+                            ':' in it -> namespace != null && symbol.namespaceName == namespace
+                            imported != null -> symbol.namespaceName == imported.namespace
+                            else -> workspace.isAccessibleByOriginalName(analysis, symbol)
+                        }
                 }
             }
+        }.orEmpty()
+        value.functionValue?.let { signature ->
+            val declared = targets.singleOrNull { target ->
+                target.contextParameters.map { it.typeName } == signature.contextTypes &&
+                    target.parameters.filterNot { it.isReadOnly }.size == signature.parameters.size
+            }
+            val contexts = declared?.contextParameters ?: signature.contextTypes.mapIndexed { index, type ->
+                MCFPPFunctionParameter("context${index + 1}", type)
+            }
+            return listOf(value.copy(parameters = signature.parameters, contextParameters = contexts,
+                typeName = signature.returnType, detail = signature.returnType))
         }
-        val namespace = reference.substringBefore(':', "").takeIf { it.isNotEmpty() }
-            ?.let { resolveNamespaceQualifier(analysis, it) }
-        val imported = analysis.imports.firstOrNull { it.alias == name }
-        return workspace.visibleGlobalSymbolsForDocument(analysis).filter {
-            it.kind in CALLABLE_SYMBOL_KINDS &&
-                it.name == (imported?.importedName ?: name) &&
-                (namespace == null || it.namespaceName == namespace) &&
-                (imported == null || it.namespaceName == imported.namespace)
-        }.map { value.copy(parameters = it.parameters, typeName = it.typeName, detail = it.detail) }
+        val type = value.typeName
+        val signature = MCFPPValueMembers.callbackSignature(type.orEmpty())
+            ?: type?.let { workspace.enumDeclaration(analysis, it)?.enumDataType }
+                ?.let(MCFPPValueMembers::callbackSignature)
+        if (signature != null) {
+            val (arguments, result) = signature
+            return listOf(value.copy(parameters = arguments.mapIndexed { index, argument ->
+                MCFPPFunctionParameter("arg${index + 1}", argument)
+            }, typeName = result, detail = result))
+        }
+        return targets.map { value.copy(parameters = it.parameters, contextParameters = it.contextParameters,
+            typeName = it.typeName, detail = it.detail) }
     }
 
     fun isConstantReceiver(analysis: MCFPPDocumentAnalysis, receiver: String, position: Position): Boolean {
@@ -119,13 +137,17 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         if (expression.startsWith('{') && expression.endsWith('}')) return "nbt"
         stringLiteralType(expression)?.let { return it }
         if (expression.startsWith('@') && lastTopLevelMemberSeparator(expression) < 0) return "entity"
-        if (IDENTIFIER_REGEX.matches(expression)) {
-            val local = workspace.resolveLocalSymbol(analysis, expression, position)
-                ?: workspace.resolveGlobalSymbol(analysis, expression, position)
-            local?.typeName?.let { return it }
-            local?.initializer?.takeIf { it.trim() != expression }?.let {
-                val initializer = local.initializerStart?.let { start -> analysis.expressionAt(start, it) }
-                inferArgumentType(analysis, it, local.range.start, initializer)?.let { type -> return type }
+        val identifier = sourceIdentifier(expression)
+        if (identifier != null) {
+            val local = workspace.resolveLocalSymbol(analysis, identifier, position)
+                ?: workspace.resolveGlobalSymbol(analysis, identifier, position)
+            local?.let { symbol ->
+                val prefix = analysis.line(position.line).take(position.character)
+                val start = prefix.lastIndexOf(expression)
+                val receiverPosition = if (start >= 0 && prefix.substring(start + expression.length).trimStart()
+                        .let { it.startsWith('.') || it.startsWith("?.") }) Position(position.line, start) else position
+                workspace.narrowedReadType(analysis, symbol, receiverPosition)?.let { return it }
+                workspace.typeChecker(analysis).declarationType(symbol)?.let { return it }
             }
         }
         if (expression == "this") {
@@ -143,22 +165,27 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         if (expression.endsWith(')')) {
             inferExpressionCallReturnType(analysis, expression, position)
                 ?.let { return workspace.resolveImportedTypeName(analysis, it) }
+            if (CALL_EXPRESSION.matches(expression)) {
+                inferNestedCallReturnType(analysis, expression, position)
+                    ?.let { return workspace.resolveImportedTypeName(analysis, it) }
+            }
         }
         val memberSeparator = lastTopLevelMemberSeparator(expression)
         if (memberSeparator > 0) {
             val ownerExpression = expression.substring(0, memberSeparator).removeSuffix("?")
-            val memberName = expression.substring(memberSeparator + 1).trim()
-            if (IDENTIFIER_REGEX.matches(memberName)) {
+            val memberName = sourceIdentifier(expression.substring(memberSeparator + 1).trim())
+            if (memberName != null) {
                 val ownerType = resolveReceiverTypeAt(analysis, ownerExpression, position)
                 if (ownerType != null) {
                     return workspace.receiverMembers(analysis, ownerExpression, ownerType, position)
-                        .firstOrNull { it.name == memberName }
+                        .firstOrNull { it.name == memberName && it.isValueMemberOn(ownerType) }
                         ?.typeName
+                        ?.let { if (receiver.trimEnd().endsWith("!!")) it.removeSuffix("?") else it }
                         ?.let { workspace.resolveImportedTypeName(analysis, it) }
                 }
             }
         }
-        if (!IDENTIFIER_REGEX.matches(expression)) inferArgumentType(analysis, expression, position)?.let { return it }
+        if (identifier == null) inferArgumentType(analysis, expression, position)?.let { return it }
         return workspace.resolveReceiverType(analysis, expression)
     }
 
@@ -176,9 +203,6 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         expression: String,
         position: Position
     ): String? {
-        if (CALL_EXPRESSION.matches(expression)) {
-            inferNestedCallReturnType(analysis, expression, position)?.let { return it }
-        }
         val close = expression.indexOfLast { !it.isWhitespace() }
         if (close < 0 || expression[close] != ')') return null
         val mask = McfppCodeMask.scan(expression, close + 1)
@@ -213,15 +237,29 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
             readOnlyArguments = expression.substring(genericOpen, genericClose + 1)
             nameEnd = genericOpen
         }
-        var nameStart = nameEnd - 1
-        while (nameStart >= 0 && (expression[nameStart].isLetterOrDigit() || expression[nameStart] == '_')) nameStart--
-        val name = expression.substring(nameStart + 1, nameEnd).takeIf { IDENTIFIER_REGEX.matches(it) } ?: return null
-        var separator = nameStart
+        while (nameEnd > 0 && expression[nameEnd - 1].isWhitespace()) nameEnd--
+        val nameStart = expression.sourceIdentifierStart(nameEnd) ?: return null
+        val spelling = expression.substring(nameStart, nameEnd)
+        val name = sourceIdentifier(spelling) ?: return null
+        var separator = nameStart - 1
         while (separator >= 0 && expression[separator].isWhitespace()) separator--
         if (separator < 0 || expression[separator] != '.') return null
         val ownerExpression = expression.substring(0, separator).trim()
         val ownerType = resolveReceiverTypeAt(analysis, ownerExpression, position) ?: return null
-        val syntheticCall = name + readOnlyArguments + expression.substring(open, close + 1)
+        val syntheticCall = spelling + readOnlyArguments + expression.substring(open, close + 1)
+        if (name == "filter" && filterElementType(ownerType) != null) {
+            val end = MCFPPTextChanges.positionToOffset(analysis.analysisText, position)
+            val start = analysis.analysisText.lastIndexOf(expression, end)
+            if (start >= 0) workspace.typeChecker(analysis).expressionType(expression, start)?.let { return it }
+        }
+        if (name == "dat") {
+            val host = top.mcfpp.language.EntityBuiltins.simple(ownerType)
+            val fallback = if (host == "Storage" || host == "BlockRef") "NBTView<nbt>" else
+                workspace.receiverMembers(analysis, ownerExpression, ownerType, position)
+                    .firstOrNull { it.name == "dat" && it.typeName != "NBTView<S>" }?.typeName
+                    ?: workspace.entityDataView(analysis, ownerType)
+            top.mcfpp.language.NbtBuiltins.datCallType(syntheticCall, ownerType, null, fallback)?.let { return it }
+        }
         val callPosition = offsetToPosition(syntheticCall, syntheticCall.lastIndexOf(')'))
         val context = MCFPPCallContextFinder.findCandidates(syntheticCall, callPosition).firstOrNull() ?: return null
         val symbol = workspace.accessibleMemberSymbolsForType(analysis, ownerType, position)
@@ -261,8 +299,7 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         }
         context.arguments.forEachIndexed { index, argument ->
             val parameter = parameters.getOrNull(index) ?: return@forEachIndexed
-            val argumentType = inferArgumentType(analysis, argument, position, argumentExpressions.getOrNull(index))
-                ?: return@forEachIndexed
+            val argumentType = inferArgumentType(analysis, argument, context.argumentPositions.getOrNull(index) ?: position, argumentExpressions.getOrNull(index))
             val parameterType = substituteTypeParameters(
                 parameter.typeName,
                 typeParameterSubstitutions(symbol, context.readOnlyArguments)
@@ -271,7 +308,8 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
                 score += 20
                 return@forEachIndexed
             }
-            score += typeCompatibilityScore(argumentType, parameterType, analysis)
+            val source = argumentExpressions.getOrNull(index)?.text ?: argument
+            score += typeCompatibilityScore(argumentType, parameterType, analysis, source)
         }
         return score
     }
@@ -304,32 +342,20 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         val argument = rawArgument.trim()
         if (argument.isEmpty()) return null
         MCFPPDocumentIndex.referenceFactoryType(argument)?.let { return it }
+        MCFPPLiteralTypes.valueScalar(argument)?.let { return it.canonical }
+        workspace.enumMemberDeclaration(analysis, argument)?.typeName?.let { return it }
         stringLiteralType(argument)?.let { return it }
-        if (argument == "true" || argument == "false") return "bool"
         if (argument.startsWith('@') && lastTopLevelMemberSeparator(argument) < 0) return "entity"
-        if (argument.startsWith('{') && argument.endsWith('}')) return "nbt"
-        if (SIGNED_INTEGER.matches(argument)) {
-            return when (argument.last().lowercaseChar()) {
-                'b' -> "byte"
-                's' -> "short"
-                'l' -> "long"
-                else -> "int"
-            }
-        }
-        if (SIGNED_DECIMAL.matches(argument)) {
-            return if (argument.last().lowercaseChar() == 'd') "double" else "float"
-        }
         if (expression == null && CALL_EXPRESSION.matches(argument)) {
             inferNestedCallReturnType(analysis, argument, position)?.let { return it }
         }
-        if (IDENTIFIER_REGEX.matches(argument)) {
-            val symbol = workspace.resolveLocalSymbol(analysis, argument, position)
-                ?: workspace.resolveGlobalSymbol(analysis, argument, position)
-            symbol?.typeName?.let { return it }
-            symbol?.initializer?.let { initializer ->
-                val owner = workspace.allAnalyses()[symbol.uri] ?: analysis
-                val parsed = symbol.initializerStart?.let { owner.expressionAt(it, initializer) }
-                return inferArgumentType(owner, initializer, symbol.selectionRange.start, parsed)
+        sourceIdentifier(argument)?.let { name ->
+            val symbol = workspace.resolveLocalSymbol(analysis, name, position)
+                ?: workspace.resolveGlobalSymbol(analysis, name, position)
+            if (symbol != null) {
+                workspace.narrowedReadType(analysis, symbol, position)?.let { return it }
+                val owner = if (symbol.uri == analysis.uri) analysis else workspace.allAnalyses()[symbol.uri] ?: analysis
+                workspace.typeChecker(owner).declarationType(symbol)?.let { return it }
             }
         }
         val checker = workspace.typeChecker(analysis)
@@ -354,17 +380,39 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
     }
 
     private fun typeCompatibilityScore(
-        argumentType: String,
+        argumentType: String?,
         parameterType: String,
-        analysis: MCFPPDocumentAnalysis
+        analysis: MCFPPDocumentAnalysis,
+        argumentSource: String,
     ): Int {
-        val argument = normalizeTypeName(workspace.expandTypeAlias(analysis, argumentType))?.lowercase() ?: return 0
-        val parameter = normalizeTypeName(workspace.expandTypeAlias(analysis, parameterType))?.lowercase() ?: return 0
+        val checker by lazy { workspace.typeChecker(analysis) }
+        val actualType = MCFPPLiteralTypes.contextualDecimal(
+            argumentSource, parameterType, { workspace.expandTypeAlias(analysis, it) },
+        ) { expected, actual -> checker.isAssignable(expected, actual) }
+            ?: argumentType?.let { workspace.expandTypeAlias(analysis, it) }
+            ?: return 0
+        val expectedType = workspace.expandTypeAlias(analysis, parameterType)
+        val literalParameter = MCFPPLiteralTypes.values(expectedType)
+        val literalArgument = MCFPPLiteralTypes.values(actualType)
+        if (literalParameter.isNotEmpty() || literalArgument.isNotEmpty()) {
+            if (!checker.isAssignable(expectedType, actualType)) return -8
+            return when {
+                expectedType == "any" -> 4
+                literalParameter.isEmpty() -> {
+                    val base = MCFPPLiteralTypes.memberOwner(actualType)
+                    if (normalizeTypeName(base) == normalizeTypeName(expectedType)) 16 else 7
+                }
+                MCFPPLiteralTypes.union(expectedType).isEmpty() -> 32
+                else -> 30 - literalParameter.size.coerceAtMost(12)
+            }
+        }
+        val argument = normalizeTypeName(actualType)?.lowercase() ?: return 0
+        val parameter = normalizeTypeName(expectedType)?.lowercase() ?: return 0
         return when {
             argument == parameter -> 16
             parameter == "any" -> 4
             argument in NUMERIC_TYPES && parameter in NUMERIC_TYPES ->
-                if (workspace.typeChecker(analysis).isAssignable(parameterType, argumentType)) 7 else -8
+                if (checker.isAssignable(expectedType, actualType)) 7 else -8
             else -> workspace.inheritanceDistance(analysis, argument, parameter)
                 ?.let { distance -> 14 - distance.coerceAtMost(8) }
                 ?: -8
@@ -427,10 +475,11 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         expressions: List<mcfppParser.ExpressionContext?> = emptyList(),
     ): MCFPPSymbol {
         val explicit = typeParameterSubstitutions(symbol, context.readOnlyArguments)
-        val member = MCFPPValueMembers.substitute(symbol, explicit)
+        val member = MCFPPValueMembers.substitute(symbol.copy(typeParameters = (symbol.typeParameters +
+            symbol.parameters.filter { it.isReadOnly && it.typeName.equals("type", true) }.mapNotNull { it.name }).distinct()), explicit)
         if (context.argumentGroup != MCFPPArgumentGroup.NORMAL) return member
         val checker by lazy { workspace.typeChecker(analysis) }
-        return MCFPPValueMembers.instantiate(member, context.arguments.size) { index, expected ->
+        return MCFPPValueMembers.instantiate(member, context.arguments.size, checker::genericFieldType) { index, expected ->
             val raw = context.arguments[index]
             val expression = expressions.getOrNull(index)
             val start = context.argumentPositions.getOrNull(index) ?: position
@@ -443,8 +492,6 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
 
     private companion object {
         val FUNCTION_REFERENCE = Regex("(?:[A-Za-z_][A-Za-z0-9_.]*:)?[A-Za-z_][A-Za-z0-9_]*")
-        val SIGNED_INTEGER = Regex("[+-]?\\d+[bBsSlL]?")
-        val SIGNED_DECIMAL = Regex("[+-]?(?:\\d+\\.\\d*|\\d*\\.\\d+)(?:[eE][+-]?\\d+)?[fFdD]?")
         val CALL_EXPRESSION = Regex("([A-Za-z_][A-Za-z0-9_.:]*)\\s*(?:<.*>)?\\s*\\(.*\\)")
         val NUMERIC_TYPES = setOf("byte", "short", "int", "long", "float", "double")
     }

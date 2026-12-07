@@ -1,5 +1,11 @@
 package top.mcfpp.intellij.lang;
 
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.CommonTokenStream;
+import top.mcfpp.antlr.mcfppLexer;
+import top.mcfpp.antlr.mcfppParser;
+import top.mcfpp.syntax.DeclaredTypeSyntax;
+
 import java.util.List;
 import java.util.Set;
 import java.util.HashSet;
@@ -15,15 +21,47 @@ final class McfppDeclarationSyntax {
     }
 
     static Set<Integer> annotationColons(CharSequence source) {
-        List<McfppSourceTokens.Token> tokens = McfppSourceTokens.lex(source.toString()).stream()
+        String text = source.toString();
+        if (text.indexOf(':') < 0) return Set.of();
+        List<McfppSourceTokens.Token> tokens = McfppSourceTokens.lex(text).stream()
                 .filter(token -> !token.trivia()).toList();
-        Set<Integer> offsets = new HashSet<>();
+        Set<Integer> result = new HashSet<>();
         for (int index = 0; index < tokens.size(); index++) {
             if (tokens.get(index).type() == McfppTokenTypes.COLON && isAnnotationAfter(tokens, index - 1)) {
-                offsets.add(tokens.get(index).start());
+                result.add(tokens.get(index).start());
             }
         }
-        return Set.copyOf(offsets);
+        var lexer = new mcfppLexer(CharStreams.fromString(text));
+        lexer.removeErrorListeners();
+        var parser = new mcfppParser(new CommonTokenStream(lexer));
+        parser.removeErrorListeners();
+        parser.enableEditorRecovery();
+        int[] offsets = utf16Offsets(text);
+        DeclaredTypeSyntax.visitTokens(parser.compilationUnit(), node -> {
+            var token = node.getSymbol();
+            if (token.getType() != mcfppParser.COLON || token.getStartIndex() < 0) return;
+            int offset = offsets == null ? token.getStartIndex() : offsets[token.getStartIndex()];
+            switch (node.getParent()) {
+                case mcfppParser.ClassNameContext ignored -> result.remove(offset);
+                case mcfppParser.NamespaceIDContext ignored -> result.remove(offset);
+                case mcfppParser.ImportTypeContext ignored -> result.remove(offset);
+                case mcfppParser.CompoundDeclarationContext ignored -> result.add(offset);
+                default -> { }
+            }
+        });
+        return Set.copyOf(result);
+    }
+
+    private static int[] utf16Offsets(String source) {
+        int count = source.codePointCount(0, source.length());
+        if (count == source.length()) return null;
+        int[] offsets = new int[count];
+        int offset = 0;
+        for (int index = 0; index < count; index++) {
+            offsets[index] = offset;
+            offset += Character.charCount(source.codePointAt(offset));
+        }
+        return offsets;
     }
 
     static boolean endsWithValueDeclarationName(CharSequence source) {

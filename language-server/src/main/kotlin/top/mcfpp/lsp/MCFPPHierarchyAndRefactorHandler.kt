@@ -1,5 +1,7 @@
 package top.mcfpp.lsp
 
+import top.mcfpp.syntax.IdentifierSyntax
+
 import org.eclipse.lsp4j.CallHierarchyIncomingCall
 import org.eclipse.lsp4j.CallHierarchyIncomingCallsParams
 import org.eclipse.lsp4j.CallHierarchyItem
@@ -117,7 +119,7 @@ internal class MCFPPHierarchyAndRefactorHandler(private val workspace: MCFPPWork
             if (!isValidIdentifier(params.newName) || imported.alias == params.newName) {
                 return WorkspaceEdit()
             }
-            val edits = importAliasRanges(analysis, imported).map { TextEdit(it, params.newName) }
+            val edits = importAliasRanges(analysis, imported).map { TextEdit(it, IdentifierSyntax.sourceSpelling(params.newName)) }
             return WorkspaceEdit(mapOf(analysis.uri to edits))
         }
         val target = workspace.resolveSymbolAt(params, analysis) ?: return WorkspaceEdit()
@@ -129,7 +131,7 @@ internal class MCFPPHierarchyAndRefactorHandler(private val workspace: MCFPPWork
         }
         val changes = linkedMapOf<String, List<TextEdit>>()
         workspace.allAnalyses().values.forEach { document ->
-            val edits = workspace.collectReferenceRanges(document, target, includeDeclaration = true).map { TextEdit(it, params.newName) }
+            val edits = workspace.collectReferenceRanges(document, target, includeDeclaration = true).map { TextEdit(it, IdentifierSyntax.sourceSpelling(params.newName)) }
             if (edits.isNotEmpty()) {
                 changes[document.uri] = edits
             }
@@ -367,7 +369,7 @@ internal class MCFPPHierarchyAndRefactorHandler(private val workspace: MCFPPWork
     }
 
     private fun isValidIdentifier(name: String): Boolean {
-        return IDENTIFIER_REGEX.matches(name) && name !in MCFPPDocumentIndex.keywords
+        return IdentifierSyntax.isRepresentable(name)
     }
 
     private companion object {

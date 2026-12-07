@@ -7,8 +7,11 @@ import org.antlr.v4.runtime.tree.ParseTree
 import org.eclipse.lsp4j.Position
 import top.mcfpp.antlr.mcfppParser
 
-internal fun ParserRuleContext.sourceText(): String =
-    start.inputStream.getText(Interval(start.startIndex, stop.stopIndex))
+internal fun ParserRuleContext.sourceText(): String {
+    val first = start.startIndex
+    val last = stop?.stopIndex ?: return text
+    return if (first >= 0 && last >= first) start.inputStream.getText(Interval(first, last)) else text
+}
 
 internal fun MCFPPCallContext.parsedArguments(
     analysis: MCFPPDocumentAnalysis

@@ -123,7 +123,7 @@ public final class McfppEntityEditorTest extends BasePlatformTestCase {
     public void testFactoryAndCallbackTypesArePreserved() {
         var model = McfppFileModel.parse("func main() { const id = UUID(\"0-0-0-0-1\"); const display = entityByUUID<ItemDisplay>(id) }");
         assertEquals("UUID", McfppTypes.declaredType(model.symbols().stream().filter(it -> it.name().equals("id")).findFirst().orElseThrow()));
-        assertEquals("ItemDisplay", McfppTypes.declaredType(model.symbols().stream().filter(it -> it.name().equals("display")).findFirst().orElseThrow()));
+        assertEquals("EntityRef<ItemDisplay>", McfppTypes.declaredType(model.symbols().stream().filter(it -> it.name().equals("display")).findFirst().orElseThrow()));
         var function = McfppFileModel.parse("func tick(callback: (int) -> bool) {}").symbols().getFirst();
         assertEquals(java.util.List.of("(int) -> bool"), McfppTypes.parameterTypes(function));
     }

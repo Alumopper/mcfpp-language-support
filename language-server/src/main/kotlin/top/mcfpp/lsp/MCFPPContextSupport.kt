@@ -4,6 +4,17 @@ import top.mcfpp.antlr.mcfppParser
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.tree.ParseTree
 
+internal val implicitLambdaParameterUse = Regex("\\bit\\b")
+
+internal fun scoreArithmeticType(operands: List<String>): String? =
+    "int".takeIf { "ScoreRef" in operands && operands.all { it == "ScoreRef" || it == "int" } }
+
+internal fun mcfppParser.InlineLambdaContext.declaredLambdaResult(): String? =
+    generateSequence(parent) { it.parent }
+        .takeWhile { it !is mcfppParser.InlineLambdaContext && it !is mcfppParser.CurlBlockContext }
+        .filterIsInstance<mcfppParser.FieldDeclarationContext>().firstOrNull()
+        ?.type()?.typeBody()?.functionType()?.functionReturnType()?.text
+
 internal fun mcfppParser.NormalArgsContext?.argumentExpressions(): List<mcfppParser.ExpressionContext> =
     this?.expressionList()?.expression() ?: this?.callArgumentList()?.callArgument()?.mapNotNull { it.expression() }.orEmpty()
 
@@ -34,6 +45,11 @@ internal fun mcfppParser.SelectorContext.trailingLambda(): mcfppParser.InlineLam
 
 internal fun mcfppParser.FunctionCallContext?.callArgumentNodes(): List<ParserRuleContext> =
     this?.arguments()?.normalArgs().argumentNodes() + listOfNotNull(trailingLambda())
+
+internal fun ParseTree.bareCallLambda(): mcfppParser.InlineLambdaContext? {
+    val call = parent as? mcfppParser.LambdaCallExpressionContext ?: return null
+    return call.inlineLambda().takeIf { call.varWithSuffix() === this }
+}
 
 internal fun directInlineLambda(start: ParseTree?): mcfppParser.InlineLambdaContext? {
     var node = start

@@ -18,9 +18,8 @@ public class McfppRenderSessionTest {
         Files.createDirectories(pack.resolve("data/demo/function"));
         Files.writeString(pack.resolve("pack.mcmeta"),"{}");
         Files.writeString(pack.resolve("data/demo/function/main.mcfunction"),"say original\n");
-        var metadata=new JsonObject(); metadata.addProperty("schema",1); metadata.addProperty("version","1.21.8"); metadata.addProperty("pack",pack.toString());
-        var functions=new JsonObject(); var main=new JsonObject(); main.addProperty("name","main"); main.addProperty("entry",true);
-        functions.add("demo:main_0",main); metadata.add("functions",functions);
+        var metadata=new JsonObject(); metadata.addProperty("schema",2); metadata.addProperty("version","1.21.8"); metadata.addProperty("pack",pack.toString());
+        var entrypoints=new JsonObject(); entrypoints.addProperty("demo:main","demo:main_0"); metadata.add("entrypoints",entrypoints);
         Files.writeString(McfppRenderSession.metadata(output,test),metadata.toString());
         if(test) Files.writeString(output.resolve("tests/mcfpp/discovery.json"),"{\"schema\":1,\"tests\":[{\"id\":\"demo:sample\",\"function\":\"demo:sample_0\",\"before\":[\"demo:setup\"],\"after\":[\"demo:cleanup\"]}]}");
         return root;
@@ -30,8 +29,7 @@ public class McfppRenderSessionTest {
         Path root=fixture(false),output=root.resolve("build");
         try(var session=McfppRenderSession.prepare(root,output,false,"demo:main")) {
         String wrapper=Files.readString(session.pack.resolve("data/mcfpp_render/function/entry.mcfunction"));
-        assertTrue(wrapper,wrapper.contains("function demo:main_0\n"));
-        assertTrue(wrapper,wrapper.contains("stack_frame prepend value {}"));
+        assertEquals("function demo:main_0\n",wrapper);
         Files.writeString(output.resolve("preview/demo/data/demo/function/main.mcfunction"),"say rebuilt");
         assertEquals("say original\n",Files.readString(session.pack.resolve("data/demo/function/main.mcfunction")));
         var args=session.viewportArguments(root,"","");
@@ -74,9 +72,9 @@ public class McfppRenderSessionTest {
         }
     }
 
-    @Test public void unknownOrParameterizedEntryIsRejected() throws Exception {
+    @Test public void missingRunEntrypointIsRejected() throws Exception {
         Path root=fixture(false);
         try { McfppRenderSession.prepare(root,root.resolve("build"),false,"demo:missing"); fail("Missing function was accepted"); }
-        catch(java.io.IOException error) { assertTrue(error.getMessage().contains("top-level function without parameters")); }
+        catch(java.io.IOException error) { assertEquals("This build does not expose an @Run function named demo:missing.",error.getMessage()); }
     }
 }

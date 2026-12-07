@@ -47,7 +47,6 @@ final class McfppRenderSession implements AutoCloseable {
 
     static McfppRenderSession prepare(Path root,Path output,boolean test,String target) throws IOException {
         var metadata=read(metadata(output,test));
-        if(metadata.get("schema").getAsInt()!=1) throw new IOException("Unsupported MCFPP render metadata schema.");
         var sequence=new ArrayList<String>();
         if(test) {
             var selected=selectedTest(output,target);
@@ -71,8 +70,9 @@ final class McfppRenderSession implements AutoCloseable {
         var text=new StringBuilder();
         if(test) text.append("tp MCFPPTest 0 64 0\nscoreboard objectives add mcfpp_test dummy\nscoreboard players set #failures mcfpp_test 0\n");
         for(String function:sequence) {
-            text.append("data modify storage mcfpp:system stack_frame prepend value {}\nfunction ").append(function)
-                .append("\ndata remove storage mcfpp:system stack_frame[0]\n");
+            if (test) text.append("data modify storage mcfpp:system stack_frame prepend value {}\n");
+            text.append("function ").append(function).append('\n');
+            if (test) text.append("data remove storage mcfpp:system stack_frame[0]\n");
         }
         Files.writeString(wrapper,text);
         var packs=new ArrayList<Path>();
@@ -93,15 +93,12 @@ final class McfppRenderSession implements AutoCloseable {
     }
 
     static String resolveEntry(JsonObject metadata,String target) throws IOException {
-        var functions=metadata.getAsJsonObject("functions");
-        var matches=functions.entrySet().stream().filter(entry -> {
-            String name=entry.getValue().getAsJsonObject().get("name").getAsString();
-            return target.isBlank() ? name.equals("main") : entry.getKey().equals(target) ||
-                (entry.getKey().substring(0,entry.getKey().indexOf(':'))+":"+name).equals(target);
-        }).toList();
-        if(matches.size()!=1 || !matches.getFirst().getValue().getAsJsonObject().get("entry").getAsBoolean())
-            throw new IOException("Select a top-level function without parameters: "+(target.isBlank() ? "main" : target));
-        return matches.getFirst().getKey();
+        if (metadata.get("schema").getAsInt() != 2) throw new IOException("Unsupported MCFPP execution metadata schema.");
+        var entries = metadata.getAsJsonObject("entrypoints");
+        if (target.isBlank() && entries.size() == 1) return entries.entrySet().iterator().next().getValue().getAsString();
+        if (entries.has(target)) return entries.get(target).getAsString();
+        throw new IOException(target.isBlank() ? "Select an @Run function (namespace:function)."
+                : "This build does not expose an @Run function named " + target + ".");
     }
 
     static JsonObject selectedTest(Path output,String target) throws IOException {

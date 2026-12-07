@@ -11,11 +11,11 @@ public final class McfppElementFactory {
     }
 
     public static @NotNull PsiElement createIdentifier(@NotNull Project project, @NotNull String name) {
-        if (!McfppNames.isIdentifier(name)) throw new IllegalArgumentException("Invalid MCFPP identifier: " + name);
+        if (!McfppNames.isRepresentable(name)) throw new IllegalArgumentException("Invalid MCFPP identifier: " + name);
         PsiFile file = PsiFileFactory.getInstance(project).createFileFromText(
                 "identifier.mcfpp",
                 McfppFileType.INSTANCE,
-                "var " + name + ";"
+                "var " + McfppNames.spelling(name) + ";"
         );
         PsiElement identifier = file.findElementAt(4);
         if (identifier == null) throw new IllegalStateException("MCFPP lexer did not create an identifier");

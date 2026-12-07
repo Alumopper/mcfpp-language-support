@@ -14,12 +14,15 @@ import java.nio.file.Path;
 
 public final class McfppFunctionDebugLineMarker extends RunLineMarkerContributor implements DumbAware {
     @Override public Info getInfo(@NotNull PsiElement element) {
-        if (element.getFirstChild() != null || !(element.getContainingFile() instanceof McfppFile file) || file.getVirtualFile() == null) return null;
+        if (!(element.getParent() instanceof McfppNamedElement named) ||
+                named.getNode().getElementType() != McfppElementTypes.FUNCTION_DECLARATION ||
+                named.getNameIdentifier() != element || !(element.getContainingFile() instanceof McfppFile file) ||
+                file.getVirtualFile() == null || !McfppAnnotations.isManualEntry(file, element.getTextOffset())) return null;
         var path = Path.of(file.getVirtualFile().getPath());
         var config = ProjectConfiguration.find(path);
         if (config == null || path.startsWith(config.getParent().resolve("src/test/mcfpp"))) return null;
         var symbol = McfppFileModels.get(file).symbols().stream().filter(s -> s.kind() == McfppSymbolKind.FUNCTION && s.owner() == null && s.nameOffset() == element.getTextOffset()).findFirst().orElse(null);
-        if (symbol == null || symbol.bodyStart() < 0 || !symbol.signature().matches("(?s).*\\bfunc\\s+" + java.util.regex.Pattern.quote(symbol.name()) + "\\s*\\(\\s*\\).*")) return null;
+        if (symbol == null) return null;
         String id = symbol.qualifiedName();
         var run = new DumbAwareAction("Run " + id) {
             @Override public void actionPerformed(@NotNull AnActionEvent event) { McfppRunConfigurations.runFunction(file.getProject(), config.getParent(), id); }

@@ -1,5 +1,6 @@
 package top.mcfpp.lsp
 
+import top.mcfpp.syntax.IdentifierSyntax
 import org.antlr.v4.runtime.BaseErrorListener
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -18,23 +19,6 @@ import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.antlr.mcfppParserBaseListener
 import top.mcfpp.language.ContextBuiltins
-
-internal fun stringLiteralType(source: String): String? {
-    if (source.length < 2 || source.first() != source.last() || source.first() !in "\"'") return null
-    val lexer = mcfppLexer(CharStreams.fromString(source)).apply { removeErrorListeners() }
-    when (lexer.nextToken().type) {
-        mcfppLexer.LineString -> return "string"
-        mcfppLexer.DOUBLE_QUOTE_OPEN, mcfppLexer.TRIPLE_QUOTE_OPEN -> Unit
-        else -> return null
-    }
-    while (true) {
-        when (lexer.nextToken().type) {
-            mcfppLexer.MultiLineStrExprStart -> return "text"
-            mcfppLexer.DOUBLE_QUOTE_CLOSE, mcfppLexer.TRIPLE_QUOTE_CLOSE -> return "string"
-            Token.EOF -> return null
-        }
-    }
-}
 
 enum class MCFPPScopeKind {
     TYPE,
@@ -62,9 +46,11 @@ data class MCFPPReferenceOccurrence(
     val readOnlyArgumentRanges: List<Range> = emptyList(),
     val normalArgumentRanges: List<Range> = emptyList(),
     val isNamedArgument: Boolean = false,
-    val isAssignmentTarget: Boolean = false
+    val isAssignmentTarget: Boolean = false,
+    val hasTrailingLambda: Boolean = false,
+    val declaredTypePath: String? = null,
+    val normalArgumentNames: List<String?> = emptyList(),
 )
-
 data class MCFPPParserSemanticData(
     val symbols: List<MCFPPSymbol>,
     val variables: Map<String, String?>,
@@ -105,7 +91,9 @@ object MCFPPParserSemanticExtractor {
     fun extract(uri: String, text: String): MCFPPParserSemanticData =
         extractNormalized(uri, text.replace("\r\n", "\n"))
 
-    internal fun extractNormalized(uri: String, normalizedText: String): MCFPPParserSemanticData {
+    internal fun extractNormalized(
+        uri: String, normalizedText: String, checkCurrent: (() -> Unit)? = null
+    ): MCFPPParserSemanticData {
         val diagnostics = mutableListOf<Diagnostic>()
         val lineMap = LineMap(normalizedText)
         val errorListener = object : BaseErrorListener() {
@@ -118,12 +106,9 @@ object MCFPPParserSemanticExtractor {
                 e: RecognitionException?
             ) {
                 val token = offendingSymbol as? Token
-                val message = if (token != null && recognizer?.vocabulary?.getSymbolicName(token.type) == "REF")
-                    "'ref expression' has been removed. Pass a ScoreRef or NBTRef<T> created from an explicit Minecraft address."
-                else msg
                 diagnostics += Diagnostic(
                     diagnosticRange(lineMap, line, charPositionInLine, offendingSymbol),
-                    message,
+                    msg,
                     DiagnosticSeverity.Error,
                     "mcfpp"
                 )
@@ -132,7 +117,14 @@ object MCFPPParserSemanticExtractor {
         val lexer = mcfppLexer(CharStreams.fromString(normalizedText))
         lexer.removeErrorListeners()
         lexer.addErrorListener(errorListener)
-        val tokens = CommonTokenStream(lexer)
+        val tokens = if (checkCurrent == null) CommonTokenStream(lexer) else object : CommonTokenStream(lexer) {
+            private var lookups = 0
+
+            override fun LT(k: Int): Token {
+                if (++lookups % 256 == 0) checkCurrent()
+                return super.LT(k)
+            }
+        }
         val parser = mcfppParser(tokens).apply {
             enableEditorRecovery()
             removeErrorListeners()
@@ -140,10 +132,16 @@ object MCFPPParserSemanticExtractor {
         }
         val collector = SemanticCollector(uri, normalizedText, diagnostics, lineMap)
         val compilationUnit = parser.compilationUnit()
+        checkCurrent?.invoke()
+        if (diagnostics.isNotEmpty()) {
+            diagnostics += removedReferenceDiagnostics(tokens.tokens) { token ->
+                diagnosticRange(lineMap, token.line, token.charPositionInLine, token)
+            }
+        }
         ParseTreeWalker.DEFAULT.walk(collector, compilationUnit)
-        return collector.build(
+        return MCFPPEnumSemantics.withDataTypes(collector.build(
             diagnostics.distinctBy { ParserDiagnosticKey(it.range.start.line, it.range.start.character, it.message) }
-        ).copy(compilationUnit = compilationUnit, commandText = commandTextRanges(tokens.tokens, lineMap::position))
+        ), compilationUnit).copy(compilationUnit = compilationUnit, commandText = commandTextRanges(tokens.tokens, lineMap::position))
     }
 
     private fun diagnosticRange(lineMap: LineMap, line: Int, character: Int, offendingSymbol: Any?): Range {
@@ -177,7 +175,7 @@ object MCFPPParserSemanticExtractor {
         private val blockStack = ArrayDeque<ScopeFrame>()
         private val declarationTokenIndexes = mutableSetOf<Int>()
         private val assignmentTargets = mutableSetOf<Int>()
-        private val enumBindings = mutableListOf<Pair<String, top.mcfpp.nbt.tags.Tag<*>>>()
+        private val enumBindings = mutableListOf<Pair<String, top.mcfpp.nbt.tags.Tag<*>?>>()
         private val symbols = mutableListOf<MCFPPSymbol>()
         private val variables = linkedMapOf<String, String?>()
         private val typeMembers = linkedMapOf<String, MutableList<MCFPPSymbol>>()
@@ -247,8 +245,10 @@ object MCFPPParserSemanticExtractor {
 
         override fun visitTerminal(node: TerminalNode) {
             val token = node.symbol ?: return
-            if (token.type != mcfppParser.Identifier && node.parent !is mcfppParser.MemberKeywordContext) return
-            if (typeStack.lastOrNull()?.ctx is mcfppParser.EnumDeclarationContext) return
+            if (token.type != mcfppParser.Identifier && node.parent !is mcfppParser.MemberKeywordContext &&
+                !(token.type == mcfppParser.VecType && node.parent is mcfppParser.NamespaceIDContext)) return
+            if (typeStack.lastOrNull()?.ctx is mcfppParser.EnumDeclarationContext && node.parent is mcfppParser.NbtKeyValuePairContext &&
+                (node.parent as mcfppParser.NbtKeyValuePairContext).expression() != null) return
             if (node.parent is mcfppParser.JavaReferContext) {
                 return
             }
@@ -276,29 +276,31 @@ object MCFPPParserSemanticExtractor {
             }
             val functionCall = namespaceId?.parent as? mcfppParser.FunctionCallContext
             val arguments = functionCall?.arguments() ?: member?.arguments()
-            val isCall = functionCall != null || arguments != null || member?.trailingLambda() != null
+            val trailingLambda = functionCall?.trailingLambda() ?: member?.trailingLambda() ?: node.parent.bareCallLambda()
+            val isCall = functionCall != null || arguments != null || trailingLambda != null
             val readOnlyArguments = arguments?.readOnlyArgs()?.expressionList()?.expression().orEmpty()
-            val normalArguments = if (functionCall != null) functionCall.callArgumentNodes()
-                else arguments?.normalArgs().argumentNodes() + listOfNotNull(member?.trailingLambda())
-            referencesByName.getOrPut(token.text) { mutableListOf() }.add(range)
-            referenceOccurrencesByName.getOrPut(token.text) { mutableListOf() }.add(
+            val normalArguments = arguments?.normalArgs().argumentNodes() + listOfNotNull(trailingLambda)
+            val name = IdentifierSyntax.canonicalName(token.text)
+            referencesByName.getOrPut(name) { mutableListOf() }.add(range)
+            referenceOccurrencesByName.getOrPut(name) { mutableListOf() }.add(
                 MCFPPReferenceOccurrence(
-                    name = token.text,
+                    name = name,
                     range = range,
                     enclosingTypeScopeId = currentTypeScopeId(),
                     enclosingFunctionScopeId = currentFunctionScopeId(),
                     isCall = isCall,
-                    namespaceQualifier = namespaceId?.namespacePath()?.text.takeIf { isCall },
+                    namespaceQualifier = namespaceId?.namespacePath()?.text ?: MCFPPEnumSemantics.declaredTypePath(node)?.substringBefore(':', "")?.ifEmpty { null },
                     readOnlyArguments = readOnlyArguments.map { it.sourceText() },
                     normalArguments = normalArguments.map { it.sourceText() },
                     readOnlyArgumentRanges = readOnlyArguments.map(::contextRange),
                     normalArgumentRanges = normalArguments.map(::contextRange),
                     isNamedArgument = namedArgument,
-                    isAssignmentTarget = token.tokenIndex in assignmentTargets
+                    isAssignmentTarget = token.tokenIndex in assignmentTargets,
+                    hasTrailingLambda = trailingLambda != null,
+                    declaredTypePath = MCFPPEnumSemantics.declaredTypePath(node), normalArgumentNames = arguments?.normalArgs().argumentNodeNames()
                 )
             )
         }
-
         fun build(diagnostics: List<Diagnostic>): MCFPPParserSemanticData {
             val dedupedSymbols = symbols.distinctBy { listOf(it.name, it.kind.name, it.range.start.line, it.range.start.character, it.containerName, it.receiverType, it.parameters).joinToString("|") }
             val mergedTypeMembers = typeMembers.mapValues { (_, members) ->
@@ -325,7 +327,7 @@ object MCFPPParserSemanticExtractor {
                             it.range.end.character,
                             it.enclosingTypeScopeId,
                             it.enclosingFunctionScopeId,
-                            it.isCall,
+                            it.isCall, it.hasTrailingLambda,
                             it.namespaceQualifier,
                             it.readOnlyArguments.joinToString(","),
                             it.normalArguments.joinToString(","),
@@ -347,9 +349,9 @@ object MCFPPParserSemanticExtractor {
             identifiers.forEach(::markDeclaration)
             recordSymbol(
                 declarationToken = identifiers.last(),
-                name = identifiers.joinToString(".") { it.text },
+                name = identifiers.joinToString(".") { IdentifierSyntax.canonicalName(it.text) },
                 kind = SymbolKind.Namespace,
-                detail = identifiers.joinToString(".") { it.text },
+                detail = identifiers.joinToString(".") { IdentifierSyntax.canonicalName(it.text) },
                 typeName = null,
                 receiverType = null,
                 topLevel = true,
@@ -362,7 +364,7 @@ object MCFPPParserSemanticExtractor {
             val declarationName = ctx.compoundDeclaration()?.declarationName() ?: ctx.declarationName() ?: return
             val nameToken = declarationName.classWithoutNamespace()?.Identifier() ?: return
             markDeclaration(nameToken)
-            val name = nameToken.text
+            val name = IdentifierSyntax.canonicalName(nameToken.text)
             val entityTemplate = ctx.ENTITY() != null
             val aliasTarget = ctx.type()?.text?.trim()
             val superTypes = collectSuperTypes(ctx.compoundDeclaration())
@@ -385,7 +387,7 @@ object MCFPPParserSemanticExtractor {
                 parameters = readOnlyParameters,
                 isEntityTemplate = entityTemplate,
                 isDataTemplate = !entityTemplate,
-                isAbstract = ctx.ABSTRACT() != null
+                isAbstract = ctx.ABSTRACT() != null, isFinal = ctx.FINAL() != null
             )
             typeStack.addLast(createScopeFrame(ctx, MCFPPScopeKind.TYPE, symbol.name))
             if (entityTemplate) recordEntitySummon(name, nameToken.symbol, ctx)
@@ -500,13 +502,13 @@ object MCFPPParserSemanticExtractor {
                 declarationName.readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty(),
                 true
             )
-            typeReadOnlyParameters[nameToken.text] = readOnlyParameters
+            typeReadOnlyParameters[IdentifierSyntax.canonicalName(nameToken.text)] = readOnlyParameters
             val symbol = recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = SymbolKind.Class,
                 detail = null,
-                typeName = nameToken.text,
+                typeName = IdentifierSyntax.canonicalName(nameToken.text),
                 receiverType = null,
                 topLevel = true,
                 containerName = null,
@@ -523,10 +525,10 @@ object MCFPPParserSemanticExtractor {
             markDeclaration(nameToken)
             val symbol = recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = SymbolKind.Enum,
                 detail = null,
-                typeName = nameToken.text,
+                typeName = IdentifierSyntax.canonicalName(nameToken.text),
                 receiverType = null,
                 topLevel = true,
                 containerName = null,
@@ -545,11 +547,11 @@ object MCFPPParserSemanticExtractor {
             markDeclaration(nameToken)
             val effectiveReceiverType = macroHeader?.receiverType ?: receiverType
             val currentType = currentTypeName()
-            val returnType = macroHeader?.returnType ?: part?.functionReturnType()?.text?.trim()
+            val returnType = if (part?.typePredicate() != null) "bool" else macroHeader?.returnType ?: part?.functionReturnType()?.text?.trim()
             val kind = if (currentType != null || effectiveReceiverType != null) SymbolKind.Method else SymbolKind.Function
             val symbol = recordSymbol(
                 declarationToken = nameToken,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = kind,
                 detail = returnType,
                 typeName = returnType,
@@ -562,7 +564,7 @@ object MCFPPParserSemanticExtractor {
                 accessModifier = accessModifier(ownerCtx),
                 isEntityMember = isEntityMember,
                 isNative = ownerCtx is mcfppParser.NativeFuncDeclarationContext,
-                typeParameters = macroHeader?.typeParameters.orEmpty()
+                typeParameters = macroHeader?.typeParameters.orEmpty(), predicateSyntax = part?.typePredicate(), predicateBody = ownerCtx
             )
             val memberOwner = effectiveReceiverType ?: currentType
             if (memberOwner != null) {
@@ -577,10 +579,10 @@ object MCFPPParserSemanticExtractor {
             markDeclaration(nameToken)
             val currentType = currentTypeName()
             val receiverType = ctx.getRuleContext(mcfppParser.TypeContext::class.java, 0)?.text?.trim()?.substringAfterLast(':')
-            val returnType = ctx.functionReturnType()?.text?.trim()
+            val returnType = if (ctx.typePredicate() != null) "bool" else ctx.functionReturnType()?.text?.trim()
             val symbol = recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = if (currentType != null || receiverType != null) SymbolKind.Method else SymbolKind.Function,
                 detail = returnType,
                 typeName = returnType,
@@ -588,8 +590,8 @@ object MCFPPParserSemanticExtractor {
                 topLevel = currentType == null && receiverType == null,
                 containerName = currentType,
                 fullRange = contextRange(ctx),
-                parameters = extractFunctionParameters(ctx.functionParams())
-                , contextParameters = contextParameters(ctx.contextParameters())
+                parameters = extractFunctionParameters(ctx.functionParams()), contextParameters = contextParameters(ctx.contextParameters()),
+                predicateSyntax = ctx.typePredicate(), predicateBody = ctx
             )
             if (receiverType != null) {
                 typeMembers.getOrPut(receiverType) { mutableListOf() }.add(symbol)
@@ -667,15 +669,15 @@ object MCFPPParserSemanticExtractor {
             markDeclaration(nameToken)
             val currentType = currentTypeName()
             val currentFunction = currentFunctionName()
-            val typeName = ctx.getRuleContext(mcfppParser.TypeContext::class.java, 0)?.text?.trim()
+            val typeName = ctx.type()?.text?.trim()?.let { if (ctx.QUEST() == null) it else "$it?" }
                 ?: MCFPPDocumentIndex.referenceFactoryType(ctx.text.substringAfter('=', ""))
                 ?: inferContextInitializer(ctx.expression()?.text)
                 ?: inferCallInitializer(ctx.expression()?.text)
-            variables[nameToken.text] = typeName
+            variables[IdentifierSyntax.canonicalName(nameToken.text)] = typeName
             val kind = if (currentType != null && currentFunction == null) SymbolKind.Field else SymbolKind.Variable
             val symbol = recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = kind,
                 detail = typeName,
                 typeName = typeName,
@@ -698,11 +700,11 @@ object MCFPPParserSemanticExtractor {
             val currentType = currentTypeName()
             val currentFunction = currentFunctionName()
             val typeName = ctx.getRuleContext(mcfppParser.TemplateTypeContext::class.java, 0)?.text?.trim()
-            variables[nameToken.text] = typeName
+            variables[IdentifierSyntax.canonicalName(nameToken.text)] = typeName
             val kind = if (currentType != null && currentFunction == null) SymbolKind.Field else SymbolKind.Variable
             val symbol = recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = kind,
                 detail = typeName,
                 typeName = typeName,
@@ -711,6 +713,8 @@ object MCFPPParserSemanticExtractor {
                 containerName = currentFunction ?: currentType,
                 accessModifier = accessModifier(ctx),
                 isEntityMember = ctx.ENTITY() != null,
+                isReadOnly = ctx.CONST() != null,
+                isAddressable = ctx.isAddressableField(),
                 initializer = ctx.expression()?.sourceText(),
                 initializerStart = ctx.expression()?.let { contextRange(it).start }
             )
@@ -718,21 +722,24 @@ object MCFPPParserSemanticExtractor {
                 typeMembers.getOrPut(currentType) { mutableListOf() }.add(symbol)
             }
         }
-
         private fun recordParameter(ctx: ParserRuleContext, isReadOnly: Boolean) {
             val nameToken = ctx.getToken(mcfppParser.Identifier, 0)?.symbol ?: return
             markDeclaration(nameToken)
             val lambda = generateSequence(ctx.parent) { it.parent }.filterIsInstance<mcfppParser.InlineLambdaContext>().firstOrNull()
             val entry = lambda?.let { ContextBuiltins.entryBefore(text, it.start.startIndex) }
-            val typeName = ctx.getRuleContext(mcfppParser.TypeContext::class.java, 0)?.text?.trim()
-                ?: if (isReadOnly) "Type" else if (ctx is mcfppParser.LambdaParameterContext && entry != null)
-                    blockStack.lastOrNull()?.name?.removePrefix("context:") else if (ctx is mcfppParser.LambdaParameterContext)
-                    lambda?.let(::referenceReadType) else null
+            val declaredType = ctx.getRuleContext(mcfppParser.TypeContext::class.java, 0)
+            val callback = ctx is mcfppParser.LambdaParameterContext
+            val typeName = declaredType?.text?.trim() ?: when {
+                isReadOnly -> "Type"
+                callback && entry != null -> blockStack.lastOrNull()?.name?.removePrefix("context:")
+                callback -> lambda?.let(::referenceReadType)
+                else -> null
+            }
             val isTypeParameter = isReadOnly && typeName.equals("Type", ignoreCase = true)
-            variables[nameToken.text] = typeName
+            variables[IdentifierSyntax.canonicalName(nameToken.text)] = typeName
             recordSymbol(
                 declarationToken = nameToken,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = if (isTypeParameter) SymbolKind.TypeParameter else SymbolKind.Variable,
                 detail = typeName,
                 typeName = typeName,
@@ -740,7 +747,8 @@ object MCFPPParserSemanticExtractor {
                 topLevel = false,
                 containerName = currentFunctionName() ?: currentTypeName(),
                 isParameter = true,
-                isContextProvider = ctx is mcfppParser.ContextParameterContext || ctx is mcfppParser.LambdaParameterContext && entry != null,
+                isContextProvider = ctx is mcfppParser.ContextParameterContext || callback && entry != null,
+                hasProvisionalCallbackType = callback && entry == "forEach" && declaredType == null,
                 isReadOnly = isReadOnly,
                 functionValue = functionValue(ctx.getRuleContext(mcfppParser.TypeContext::class.java, 0), null)
             )
@@ -752,7 +760,7 @@ object MCFPPParserSemanticExtractor {
             markDeclaration(nameToken)
             recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = SymbolKind.TypeParameter,
                 detail = targetType,
                 typeName = targetType,
@@ -779,7 +787,7 @@ object MCFPPParserSemanticExtractor {
         ): List<MCFPPFunctionParameter> = contexts.mapNotNull { parameter ->
             val typeName = parameter.getRuleContext(mcfppParser.TypeContext::class.java, 0)?.text?.trim()?.takeIf { it.isNotEmpty() }
                 ?: if (readOnly) "Type" else return@mapNotNull null
-            val name = parameter.getToken(mcfppParser.Identifier, 0)?.text ?: return@mapNotNull null
+            val name = parameter.getToken(mcfppParser.Identifier, 0)?.text?.let(IdentifierSyntax::canonicalName) ?: return@mapNotNull null
             val defaultValue = parameter.getRuleContext(mcfppParser.ValueContext::class.java, 0)?.text?.trim()?.takeIf { it.isNotEmpty() }
             MCFPPFunctionParameter(
                 name = name,
@@ -794,27 +802,27 @@ object MCFPPParserSemanticExtractor {
             val owner = currentTypeName() ?: return
             val nameToken = ctx.getToken(mcfppParser.Identifier, 0) ?: return
             markDeclaration(nameToken)
-            val name = nameToken.text
-            val binding = ctx.nbtValue()?.text ?: "\"$name\""
+            val name = IdentifierSyntax.canonicalName(nameToken.text)
+            val expression = ctx.expression()?.text
+            val binding = expression ?: "\"$name\""
             val ordinal = enumBindings.size
-            val parsed = try { top.mcfpp.backend.NbtEncoding.parse(binding) } catch (_: Exception) { null }
-            val previous = parsed?.let { tag -> enumBindings.firstOrNull { top.mcfpp.model.compound.EnumBindings.equivalent(it.second, tag) } }
+            val parsed = literalEnumBinding(name, expression)
+            val previous = parsed?.let { tag -> enumBindings.firstOrNull { (_, value) -> value != null && top.mcfpp.model.compound.EnumBindings.equivalent(value, tag) } }
             val problem = when {
-                parsed == null -> "Invalid NBT binding for $owner.$name"
                 enumBindings.any { it.first == name } -> "Duplicate enum member '$owner.$name'"
                 previous != null -> "Enum members '$owner.${previous.first}' and '$owner.$name' have equivalent NBT bindings"
                 else -> null
             }
             if (problem != null) diagnostics += Diagnostic(tokenRange(nameToken.symbol), problem, DiagnosticSeverity.Error, "mcfpp")
-            else if (parsed != null) enumBindings += name to parsed
+            if (enumBindings.none { it.first == name }) enumBindings += name to parsed
             val symbol = recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = SymbolKind.EnumMember,
                 detail = "$owner.$name = $binding (ordinal $ordinal)",
                 isReadOnly = true,
                 isStatic = true,
-                typeName = owner,
+                typeName = qualifiedEnumMember(currentNamespaceName(), owner, name),
                 receiverType = null,
                 topLevel = false,
                 containerName = owner
@@ -855,11 +863,11 @@ object MCFPPParserSemanticExtractor {
             val lambda = node as? mcfppParser.InlineLambdaContext ?: return null
             if (lambda.lambdaParameterList() == null && lambda.lambdaBody()?.text.isNullOrBlank()) return null
             val parameters = lambda.lambdaParameterList()?.lambdaParameter().orEmpty().map {
-                MCFPPFunctionParameter(it.Identifier().text, it.type()?.text ?: "?")
+                MCFPPFunctionParameter(IdentifierSyntax.canonicalName(it.Identifier().text), it.type()?.text ?: "?")
             }
             fun hasReturn(node: org.antlr.v4.runtime.tree.ParseTree): Boolean =
                 node is mcfppParser.ReturnStatementContext || (0 until node.childCount).any { hasReturn(node.getChild(it)) }
-            val tail = lambda.lambdaBody()?.lambdaTailExpression()?.expression()
+            val tail = top.mcfpp.syntax.LambdaBodySyntax.tail(lambda.lambdaBody())
             val result = tail?.text
             val resultType = when {
                 result == null -> if (lambda.lambdaBody()?.let(::hasReturn) == true) null else "void"
@@ -894,13 +902,14 @@ object MCFPPParserSemanticExtractor {
             initializerStart: Position? = null,
             functionValue: MCFPPFunctionValue? = null,
             contextParameters: List<MCFPPFunctionParameter> = emptyList(),
-            isContextProvider: Boolean = false,
+            isContextProvider: Boolean = false, hasProvisionalCallbackType: Boolean = false,
             isEntityTemplate: Boolean = false,
             isEntityMember: Boolean = false,
             isDataTemplate: Boolean = false,
-            isAbstract: Boolean = false,
-            isNative: Boolean = false, isRuntimeValue: Boolean = false,
-            typeParameters: List<String> = emptyList()
+            isAbstract: Boolean = false, isFinal: Boolean = false,
+            isNative: Boolean = false, isRuntimeValue: Boolean = false, isAddressable: Boolean = true,
+            typeParameters: List<String> = emptyList(), predicateSyntax: mcfppParser.TypePredicateContext? = null,
+            predicateBody: ParserRuleContext? = null,
         ): MCFPPSymbol {
             val symbol = MCFPPSymbol(
                 uri = uri,
@@ -929,11 +938,14 @@ object MCFPPParserSemanticExtractor {
                 functionValue = functionValue,
                 contextParameters = contextParameters,
                 isContextProvider = isContextProvider,
+                hasProvisionalCallbackType = hasProvisionalCallbackType,
                 isEntityTemplate = isEntityTemplate,
                 isEntityMember = isEntityMember,
                 isDataTemplate = isDataTemplate,
-                isAbstract = isAbstract,
-                isNative = isNative, isRuntimeValue = isRuntimeValue, typeParameters = typeParameters
+                isAbstract = isAbstract, isFinal = isFinal,
+                isNative = isNative, isRuntimeValue = isRuntimeValue, typeParameters = typeParameters, isAddressable = isAddressable,
+                typePredicate = MCFPPTypePredicates.declared(predicateSyntax),
+                predicateComparison = predicateBody?.takeIf { predicateSyntax == null }?.let { MCFPPTypePredicates.inferredSource(it, typeName, parameters) }
             )
             symbols += symbol
             if (topLevel) {
@@ -964,13 +976,8 @@ object MCFPPParserSemanticExtractor {
                 .orEmpty()
         }
 
-        private fun normalizeDeclaredTypeName(typeName: String?): String? {
-            if (typeName.isNullOrBlank()) {
-                return null
-            }
-            return typeName.substringBefore('<').substringBefore('?').trim()
-                .takeIf { it.isNotEmpty() }
-        }
+        private fun normalizeDeclaredTypeName(typeName: String?): String? =
+            typeName?.substringBefore('<')?.substringBefore('?')?.trim()?.takeIf { it.isNotEmpty() }
 
         private fun createScopeFrame(ctx: ParserRuleContext, kind: MCFPPScopeKind, name: String): ScopeFrame {
             val parentScopeId = currentBlockScopeId() ?: currentFunctionScopeId() ?: currentTypeScopeId()
@@ -992,15 +999,15 @@ object MCFPPParserSemanticExtractor {
             val ambient = blockStack.lastOrNull { it.name.startsWith("context:") }?.name?.removePrefix("context:")
             val name = if (entry == null) "lambda" else "context:${ContextBuiltins.callbackType(entry, ambient)}"
             blockStack.addLast(createScopeFrame(ctx, MCFPPScopeKind.BLOCK, name))
-            if (entry != null) return // Context callbacks require an explicit parameter.
+            if (entry != null && entry != ContextBuiltins.FIRST_PASSENGER && entry != "forEach") return
             if (ctx.lambdaParameterList() != null) return
             val body = ctx.lambdaBody() ?: return
-            val uses = Regex("\\bit\\b").findAll(body.text).toList()
-            if (uses.isEmpty()) return
+            if (!implicitLambdaParameterUse.containsMatchIn(body.text)) return
             val range = Range(lineMap.position(ctx.start.startIndex), lineMap.position(ctx.start.stopIndex + 1))
             symbols += MCFPPSymbol(uri, "it", SymbolKind.Variable, range,
                 containerName = currentFunctionName(), enclosingFunctionScopeId = currentBlockScopeId(),
-                isParameter = true, isSynthetic = true, typeName = referenceReadType(ctx), detail = "implicit lambda parameter")
+                isParameter = true, isSynthetic = true, isContextProvider = entry != null, hasProvisionalCallbackType = entry == "forEach",
+                typeName = if (entry != null) name.removePrefix("context:") else referenceReadType(ctx), detail = "implicit lambda parameter")
         }
 
         private fun referenceReadType(ctx: mcfppParser.InlineLambdaContext): String? {
@@ -1013,7 +1020,7 @@ object MCFPPParserSemanticExtractor {
         }
 
         private fun contextParameters(ctx: mcfppParser.ContextParametersContext?): List<MCFPPFunctionParameter> =
-            ctx?.contextParameter()?.map { MCFPPFunctionParameter(it.Identifier().text, it.type().text) }.orEmpty()
+            ctx?.contextParameter()?.map { MCFPPFunctionParameter(IdentifierSyntax.canonicalName(it.Identifier().text), it.type().text) }.orEmpty()
 
         private fun inferContextInitializer(expression: String?): String? {
             if (expression == null) return null
@@ -1026,21 +1033,16 @@ object MCFPPParserSemanticExtractor {
             return type
         }
 
-        /** Infers `Type(...)`, `factory(...)` and `template.summon(...)` initializers. */
         private fun inferCallInitializer(expression: String?): String? {
+            expression?.let(top.mcfpp.language.VectorTypes::constructorResult)?.let { return it }
             val text = expression?.trim() ?: return null
-            top.mcfpp.language.MemberExpressions.calledMemberReceiver(text, "merge")?.let { receiver ->
-                val owner = if (receiver.startsWith('{') && receiver.endsWith('}')) "nbt"
-                    else variables[receiver] ?: inferCallInitializer(receiver)
-                top.mcfpp.language.NbtBuiltins.member(owner, "merge")?.let { return it.type() }
-            }
             val direct = Regex("^(?:[A-Za-z_][\\w.]*:)?([A-Za-z_]\\w*)\\s*(?:<[^<>]*>)?\\s*\\(").find(text)
             if (direct != null && top.mcfpp.language.MemberExpressions.endsAtCall(text, direct.range.last)) {
                 val name = direct.groupValues[1]
                 symbols.lastOrNull { it.name == name && it.topLevel && it.kind == SymbolKind.Class }?.let { return it.name }
                 symbols.lastOrNull {
                     it.name == name && it.typeName != null &&
-                        it.kind in setOf(SymbolKind.Function, SymbolKind.Method, SymbolKind.Constructor)
+                        it.kind in CALLABLE_SYMBOL_KINDS && it.parameters.none(MCFPPFunctionParameter::isReadOnly)
                 }?.let { return it.typeName }
             }
             val member = Regex("^([A-Za-z_]\\w*)\\s*\\.\\s*([A-Za-z_]\\w*)\\s*(?:<[^<>]*>)?\\s*\\(").find(text) ?: return null
@@ -1052,13 +1054,12 @@ object MCFPPParserSemanticExtractor {
                 ?: return null
             return typeMembers[owner].orEmpty().firstOrNull { it.name == name }?.typeName
                 ?: top.mcfpp.language.EntityBuiltins.member(owner, name)?.type()
-                ?: top.mcfpp.language.NbtBuiltins.member(owner, name)?.type()
         }
 
         private fun recordForeachVariable(ctx: mcfppParser.ForeachStatementContext) {
             val nameToken = ctx.getToken(mcfppParser.Identifier, 0) ?: return
             markDeclaration(nameToken)
-            variables[nameToken.text] = null
+            variables[IdentifierSyntax.canonicalName(nameToken.text)] = null
             val loopScopeId = ctx.block()
                 ?.curlBlock()
                 ?.let { createScopeId(MCFPPScopeKind.BLOCK, currentBlockOwnerName(), it.start.startIndex) }
@@ -1066,7 +1067,7 @@ object MCFPPParserSemanticExtractor {
                 ?: currentFunctionScopeId()
             recordSymbol(
                 declarationToken = nameToken.symbol,
-                name = nameToken.text,
+                name = IdentifierSyntax.canonicalName(nameToken.text),
                 kind = SymbolKind.Variable,
                 detail = null,
                 typeName = null,

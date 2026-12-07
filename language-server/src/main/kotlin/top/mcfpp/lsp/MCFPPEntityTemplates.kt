@@ -12,15 +12,11 @@ import top.mcfpp.language.EntityBuiltins
  * rebuilding the compiler's template registry.
  */
 internal object MCFPPEntityTemplates {
-    private val REFERENCE = Regex("^(?:[\\w.]*:)?EntityRef\\s*<\\s*([\\w.]+)\\s*>$")
     private val TEMPLATE = Regex("^(?:[\\w.]*:)?([A-Za-z_][A-Za-z0-9_]*)$")
 
     fun referenceType(template: String): String = "EntityRef<$template>"
 
-    fun templateOf(typeName: String?): String? {
-        val text = typeName?.trim() ?: return null
-        return REFERENCE.find(text)?.groupValues?.get(1)?.substringAfterLast(':')
-    }
+    fun templateOf(typeName: String?): String? = EntityBuiltins.entityRefTemplate(typeName)
 
     fun isReference(typeName: String?): Boolean = templateOf(typeName) != null ||
         typeName?.trim()?.substringBefore('<')?.substringAfterLast(':') == "EntityRef"
@@ -30,12 +26,13 @@ internal object MCFPPEntityTemplates {
         val typesByName = symbols
             .asSequence()
             .filter { it.topLevel && it.kind in setOf(org.eclipse.lsp4j.SymbolKind.Class, org.eclipse.lsp4j.SymbolKind.Enum) }
-            .groupBy { it.name.substringAfterLast(':') }
+            .groupBy { it.name }
         val result = linkedSetOf<String>()
         val pending = ArrayDeque<String>()
         pending.addLast(template)
         while (pending.isNotEmpty()) {
-            val current = pending.removeFirst().substringAfterLast(':')
+            val candidate = pending.removeFirst()
+            val current = if (candidate in typesByName) candidate else candidate.substringAfterLast(':')
             if (!result.add(current)) continue
             val symbol = typesByName[current].orEmpty().firstOrNull()
             symbol?.superTypes.orEmpty().forEach { pending.addLast(it) }

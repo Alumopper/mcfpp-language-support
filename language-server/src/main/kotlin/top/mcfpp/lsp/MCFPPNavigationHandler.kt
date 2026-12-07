@@ -18,6 +18,10 @@ import org.eclipse.lsp4j.jsonrpc.messages.Either
 internal class MCFPPNavigationHandler(private val workspace: MCFPPWorkspaceView) {
     fun definition(params: TextDocumentPositionParams, analysis: MCFPPDocumentAnalysis,
                    linkSupport: Boolean = false): Either<List<Location>, List<LocationLink>> {
+        workspace.annotations.definition(analysis, params.position)?.let { (origin, target) ->
+            return if (linkSupport) Either.forRight(listOf(LocationLink(target.uri, target.range, target.range, origin)))
+            else Either.forLeft(listOf(target))
+        }
         workspace.resources.definition(analysis, params.position)?.let { (origin, targets) ->
             return if (linkSupport && targets.isNotEmpty())
                 Either.forRight(targets.map { LocationLink(it.uri, it.range, it.range, origin) })

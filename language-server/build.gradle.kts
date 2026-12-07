@@ -2,6 +2,7 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import java.io.OutputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import javax.inject.Inject
 
 plugins {
     id("org.jetbrains.kotlin.jvm") version "2.4.10"
@@ -37,6 +38,7 @@ val compilerDistribution = compilerArtifact("compilerDistribution", "mcfpp-cli")
 val compilerSources = compilerArtifact("compilerSources", "mcfpp-sources")
 val editorMetadata = compilerArtifact("editorMetadata", "mcfpp-editor-metadata")
 val stdlibIndex = compilerArtifact("stdlibIndex", "mcfpp-stdlib-index")
+val stdlibSources = compilerArtifact("stdlibSources", "mcfpp-stdlib-sources")
 
 dependencies {
     implementation(kotlin("stdlib"))
@@ -73,6 +75,7 @@ val unpackPackResourceSources by tasks.registering(Sync::class) {
 
 sourceSets {
     main {
+        resources.srcDir("../shared/src/main/resources")
         java {
             srcDirs("src/main/kotlin", "../shared/src/main/java")
             srcDir(unpackPackResourceSources)
@@ -96,11 +99,46 @@ val generateEntityEditorApi by tasks.registering(JavaExec::class) {
     outputs.file(output)
 }
 
+abstract class EntitySchemaSources @Inject constructor(
+    private val archives: ArchiveOperations,
+    private val files: FileSystemOperations,
+) : DefaultTask() {
+    @get:Classpath abstract val stdlib: ConfigurableFileCollection
+    @get:OutputDirectory abstract val destination: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val prefix = "stdlib/src/main/mcfpp/minecraft/entity/"
+        val editor = destination.get().asFile.resolve("editor")
+        val schemaDirectory = editor.resolve("stdlib-sources/entity-schema")
+        files.sync {
+            from(archives.zipTree(stdlib.singleFile)) {
+                include("$prefix**/*.mcfpp")
+                eachFile { path = path.removePrefix(prefix) }
+                includeEmptyDirs = false
+            }
+            into(schemaDirectory)
+        }
+        editor.mkdirs()
+        editor.resolve("entity-schema-sources.txt").bufferedWriter().use { writer ->
+            schemaDirectory.walkTopDown().filter { it.isFile }
+                .map { it.relativeTo(schemaDirectory).invariantSeparatorsPath }
+                .sorted().forEach { writer.appendLine(it) }
+        }
+    }
+}
+
+val entitySchemaSources by tasks.registering(EntitySchemaSources::class) {
+    stdlib.from(stdlibSources)
+    destination.set(layout.buildDirectory.dir("generated-entity-schema-sources"))
+}
+
 tasks.processResources {
     dependsOn(generateEntityEditorApi, editorMetadata)
     inputs.files(editorMetadata)
-    from(layout.buildDirectory.dir("generated-entity-api"))
+    from(layout.buildDirectory.dir("generated-entity-api")) { include("editor/entity-builtins.mcfpp") }
     from({ zipTree(editorMetadata.get().singleFile) }) { exclude("META-INF/MANIFEST.MF") }
+    from(entitySchemaSources.flatMap { it.destination })
 }
 
 fun ShadowJar.configureServerShadowJar(fileName: String, includeStdlibIndex: Boolean) {

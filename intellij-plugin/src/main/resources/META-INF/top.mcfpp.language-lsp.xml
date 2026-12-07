@@ -11,4 +11,7 @@
     <extensions defaultExtensionNs="com.intellij.platform.lsp">
         <serverSupportProvider implementation="top.mcfpp.intellij.lsp.McfppLspIntegrationProvider"/>
     </extensions>
+    <actions>
+        <action id="Mcfpp.ReloadApi" class="top.mcfpp.intellij.lsp.McfppReloadApiAction"/>
+    </actions>
 </idea-plugin>

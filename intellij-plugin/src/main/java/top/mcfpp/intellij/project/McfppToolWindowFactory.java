@@ -1,6 +1,7 @@
 package top.mcfpp.intellij.project;
 
 import com.google.gson.*;
+import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.*;
 import com.intellij.openapi.options.ShowSettingsUtil;
@@ -24,6 +25,8 @@ import java.util.List;
 
 public final class McfppToolWindowFactory implements ToolWindowFactory {
     @Override public void createToolWindowContent(@NotNull Project project,@NotNull ToolWindow window) {
+        var reloadApi = ActionManager.getInstance().getAction("Mcfpp.ReloadApi");
+        if (reloadApi != null) window.setTitleActions(List.of(reloadApi));
         var service=project.getService(McfppProjectService.class);
         var root=service.root();
         var panel=new ContentPanel(); panel.setBorder(JBUI.Borders.empty(12));

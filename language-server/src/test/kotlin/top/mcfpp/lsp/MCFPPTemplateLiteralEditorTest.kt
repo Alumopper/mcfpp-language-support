@@ -188,7 +188,7 @@ class MCFPPTemplateLiteralEditorTest {
             import mcfpp.minecraft.std:*
             import mcfpp.minecraft.entity:*
             func main() {
-                fillOutline({ start: 0 64 0, end: 1 65 1 }, { name: "minecraft:stone", properties: {} })
+                fillOutline({ start: 0 64 0, end: 1 65 1 }, { Name: "minecraft:stone", Properties: {} })
                 const display = entityByUUID<ItemDisplay>("0-0-0-0-1")
                 display.brightness = { sky: 15, block: 0 }
             }
@@ -196,7 +196,7 @@ class MCFPPTemplateLiteralEditorTest {
         check(source, stdlib = true) { service, uri, diagnostics ->
             assertTrue(diagnostics.none { it.severity == DiagnosticSeverity.Error }, diagnostics.joinToString("\n") { it.message })
             assertTrue(completions(service, uri, source, "fillOutline({ ").any { it.label == "start" })
-            assertTrue(completions(service, uri, source, "}, { ").any { it.label == "name" })
+            assertTrue(completions(service, uri, source, "}, { ").any { it.label == "Name" })
             assertEquals(setOf("sky"), completions(service, uri, source, "display.brightness = { ").map { it.label }.toSet())
         }
     }

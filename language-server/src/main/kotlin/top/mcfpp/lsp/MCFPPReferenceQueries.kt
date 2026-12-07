@@ -1,6 +1,7 @@
 package top.mcfpp.lsp
 
 import org.eclipse.lsp4j.Range
+import org.eclipse.lsp4j.SymbolKind
 import org.eclipse.lsp4j.TextDocumentPositionParams
 
 internal fun MCFPPWorkspaceView.resolveSymbolAt(params: TextDocumentPositionParams, analysis: MCFPPDocumentAnalysis): MCFPPSymbol? {
@@ -9,16 +10,20 @@ internal fun MCFPPWorkspaceView.resolveSymbolAt(params: TextDocumentPositionPara
     templateFieldAt(analysis, params.position)?.let { return it }
     val word = analysis.wordAt(params.position) ?: return null
     val references = analysis.referenceOccurrencesByName[word].orEmpty()
+    references.firstOrNull { it.declaredTypePath != null && containsPosition(it.range, position) }
+        ?.declaredTypePath?.let { enumMemberDeclaration(analysis, it) ?: enumDeclaration(analysis, it) }?.let { return it }
     references.firstOrNull { it.isNamedArgument && containsPosition(it.range, params.position) }
         ?.let { return resolveNamedArgument(analysis, it) }
+    references.firstOrNull { it.namespaceQualifier != null && containsPosition(it.range, position) }
+        ?.let { return resolveReferenceOccurrence(analysis, it) }
     references.firstOrNull { it.isCall && containsPosition(it.range, params.position) }
         ?.let { calls.resolveCallTarget(analysis, it) }?.let { return it }
     val receiver = analysis.receiverBefore(params.position)
-    resolveQualifiedGlobalSymbol(analysis, word, params.position)?.let { return it }
     if (receiver != null) {
         val typeName = calls.resolveReceiverTypeAt(analysis, receiver, params.position)
         if (typeName != null) {
-            return receiverMembers(analysis, receiver, typeName, params.position).firstOrNull { it.name == word }
+            return receiverMembers(analysis, receiver, typeName, params.position)
+                .firstOrNull { it.name == word && it.isValueMemberOn(typeName) }
         }
     }
     resolveLocalSymbol(analysis, word, params.position)?.let {
@@ -31,16 +36,30 @@ internal fun MCFPPWorkspaceView.resolveReferenceOccurrence(
     analysis: MCFPPDocumentAnalysis,
     occurrence: MCFPPReferenceOccurrence
 ): MCFPPSymbol? {
+    val references = symbolCaches.forDocument(analysis).references
+    references[occurrence]?.let { return it.target }
+    val target = bindReferenceOccurrence(analysis, occurrence)
+    references.putIfAbsent(occurrence, MCFPPWorkspaceView.ReferenceResolution(target))
+    return target
+}
+
+private fun MCFPPWorkspaceView.bindReferenceOccurrence(
+    analysis: MCFPPDocumentAnalysis,
+    occurrence: MCFPPReferenceOccurrence
+): MCFPPSymbol? {
+    occurrence.declaredTypePath?.let { enumMemberDeclaration(analysis, it) ?: enumDeclaration(analysis, it) }?.let { return it }
     if (occurrence.isCall) {
         return calls.resolveCallTarget(analysis, occurrence)
     }
-    resolveQualifiedGlobalSymbol(analysis, occurrence.name, occurrence.range.start)?.let { return it }
+    occurrence.namespaceQualifier?.let {
+        return resolveGlobalSymbol(analysis, occurrence.name, occurrence.range.start, it)
+    }
     val receiver = analysis.receiverBefore(occurrence.range.end)
     if (receiver != null) {
         val receiverType = calls.resolveReceiverTypeAt(analysis, receiver, occurrence.range.start)
         if (receiverType != null) {
             return receiverMembers(analysis, receiver, receiverType, occurrence.range.start)
-                .firstOrNull { it.name == occurrence.name }
+                .firstOrNull { it.name == occurrence.name && it.isValueMemberOn(receiverType) }
         }
     }
     return resolveLocalSymbol(analysis, occurrence.name, occurrence.range.start)
@@ -70,11 +89,17 @@ private fun MCFPPWorkspaceView.matchesScopedReference(
     target: MCFPPSymbol
 ): Boolean {
     if (reference.isNamedArgument) return resolveNamedArgument(document, reference)?.let { sameSymbol(it, target) } == true
+    if (target.kind == SymbolKind.EnumMember || reference.declaredTypePath != null || reference.namespaceQualifier != null) {
+        return resolveReferenceOccurrence(document, reference)?.let { sameSymbol(it, target) } == true
+    }
     val targetOwner = target.containerName ?: target.receiverType
     if (targetOwner != null) {
         val receiver = document.receiverBefore(reference.range.end)
         val receiverType = receiver?.let { calls.resolveReceiverTypeAt(document, it, reference.range.start) }
         if (receiverType != null) {
+            if (receiverType.nbtAddressSchema() != null) {
+                return resolveReferenceOccurrence(document, reference)?.let { sameSymbol(it, target) } == true
+            }
             return reference.name == target.name && isTypeOrSubtype(document, receiverType, targetOwner)
         }
     }

@@ -16,21 +16,22 @@ public final class McfppAnnotationNavigationTest extends BasePlatformTestCase {
 
     public void testTestAnnotationsNavigateToTheirImplementations() {
         for (String name : java.util.List.of("Test", "BeforeEach", "AfterEach", "Disabled")) {
-            assertNavigation(name, "TestAnnotations.kt");
+            assertNavigation("import mcfpp.test:*\n", name, "TestAnnotations.kt",
+                    (name.equals("Disabled") ? "(\"value\")" : "") + "\nfunc test(){}\n");
         }
     }
 
     public void testCompilerAnnotationsNavigateToTheirImplementations() {
-        assertNavigation("From", "From.kt");
-        assertNavigation("Name", "Name.kt");
-        assertNavigation("Load", "Load.kt");
+        assertNavigation("", "From", "From.kt", "(\"value\")\ndata Data {}\n");
+        assertNavigation("", "DataOnly", "DataOnly.kt", "\ndata Data {}\n");
+        assertNavigation("", "Load", "Load.kt", "\nfunc test(){}\n");
     }
 
-    private void assertNavigation(String name, String fileName) {
+    private void assertNavigation(String header, String name, String fileName, String declaration) {
         var bundled = McfppLibraryRootsProvider.bundledCompilerSourcesRoot();
         assertNotNull(bundled);
         VfsRootAccess.allowRootAccess(getTestRootDisposable(), bundled.getPath().split("!/")[0]);
-        myFixture.configureByText(McfppFileType.INSTANCE, "@" + name.charAt(0) + "<caret>" + name.substring(1) + "(\"value\")\nfunc test(){}\n");
+        myFixture.configureByText(McfppFileType.INSTANCE, header + "@" + name.charAt(0) + "<caret>" + name.substring(1) + declaration);
         var reference = myFixture.getFile().findReferenceAt(myFixture.getCaretOffset());
         assertNotNull("No annotation reference for " + name, reference);
         var target = reference.resolve();

@@ -110,6 +110,92 @@ class MCFPPContextEditorTest {
         }
     }
 
+    @Test fun `untyped lambda parameters show their expected type at the name`() {
+        val source = """
+            func test(action: (EntityContext) -> void) {}
+            func pair(action: (int, string) -> void) {}
+            func main() {
+                test { ctx -> print(ctx) }
+                pair({ number, label -> print(number) })
+                var local: (int) -> int = { value -> value }
+                test { explicit: EntityContext -> print(explicit) }
+                @s.withEntityCtx { actor -> print(actor) }
+            }
+        """.trimIndent()
+        check(source) { service, uri, _ ->
+            val hints = service.inlayHint(InlayHintParams(TextDocumentIdentifier(uri),
+                Range(Position(3, 0), Position(8, 0)))).get().filter { it.kind == InlayHintKind.Type }
+            val expected = mapOf(
+                position(source, "ctx ->", "ctx") to ": EntityContext",
+                position(source, "number, label", "number") to ": int",
+                position(source, "label ->", "label") to ": string",
+                position(source, "value ->", "value") to ": int",
+                position(source, "actor ->", "actor") to ": EntityExecutionContext",
+            )
+            assertEquals(expected, hints.associate { it.position to it.label.left })
+        }
+    }
+
+    @Test fun `passenger pool members support both callback forms and typed NBT addresses`() {
+        val source = """
+            import mcfpp.lang:*
+            func main() {
+                @e.distance(0..5).withEntityCtx { pool ->
+                    var found: bool = pool.tryFirstPassenger({ probe ->
+                        return !probe.executor.hasTag("busy")
+                    }) { seat ->
+                        const address = nbtEntityRef<IntArray>(seat.executor, "Thrower")
+                        address.copyFrom(nbtStorageRef<IntArray>("pool:input", "uuid"))
+                        address.copyFrom(seat.executor.dat().UUID)
+                        address.remove()
+                        return
+                    }
+                    pool.tryFirstPassenger({ it.executor.hasTag("busy") }, { other ->
+                        other.executor.addTag("chosen")
+                    })
+                }
+            }
+        """.trimIndent()
+        check(source) { service, uri, diagnostics ->
+            assertTrue(diagnostics.none { it.severity == DiagnosticSeverity.Error }, diagnostics.joinToString("\n") { "${it.range}: ${it.message}" })
+            fun completions(needle: String, after: String) = service.completion(
+                CompletionParams(TextDocumentIdentifier(uri), position(source, needle, after))
+            ).get().let { it.left ?: it.right.items }
+            val first = completions("pool.tryFirstPassenger", "pool.").single { it.label == "tryFirstPassenger" }
+            assertEquals(InsertTextFormat.Snippet, first.insertTextFormat)
+            for (parameter in listOf("probe", "seat", "it", "other")) {
+                val members = completions("$parameter.executor", "$parameter.").map { it.label }
+                assertTrue("executor" in members && "onOrigin" in members, "$parameter $members")
+            }
+            val members = completions("address.copyFrom", "address.").map { it.label }
+            assertTrue("copyFrom" in members && "remove" in members, members.toString())
+            fun signature(needle: String, after: String) = service.signatureHelp(
+                SignatureHelpParams(TextDocumentIdentifier(uri), position(source, needle, after))
+            ).get().signatures.map { it.label }
+            val firstSignature = signature("pool.tryFirstPassenger({ probe", "pool.tryFirstPassenger(")
+            assertTrue(firstSignature.any { "predicate: (RelationContext) -> bool" in it && "action: (RelationContext) -> void" in it }, firstSignature.toString())
+            val copySignature = signature("address.copyFrom(nbtStorageRef", "address.copyFrom(")
+            assertTrue(copySignature.any { "source: NBTRef<IntArray>" in it }, copySignature.toString())
+        }
+    }
+
+    @Test fun `first passenger distinguishes predicate and action results`() {
+        val source = """
+            func main() {
+                @s.withEntityCtx { pool ->
+                    pool.tryFirstPassenger({ probe -> return 1 }, { seat -> return true })
+                    pool.tryFirstPassenger({ probe -> 1 }) { seat -> return }
+                }
+            }
+        """.trimIndent()
+        check(source) { _, _, diagnostics ->
+            val errors = diagnostics.map { it.message }
+            assertTrue(errors.any { "Return type mismatch: expected `bool`, found `int`" in it }, errors.toString())
+            assertTrue("Void function cannot return a value" in errors, errors.toString())
+            assertTrue(errors.any { "Condition must be `bool`, found `int`" in it }, errors.toString())
+        }
+    }
+
     @Test fun `narrow context members and escaping context returns are rejected`() {
         val source = """
             context(space: PosContext)
@@ -131,13 +217,15 @@ class MCFPPContextEditorTest {
             func main() {
                 var callback: context(PosContext) () -> void = probe
                 callback()
+                var alias = callback
+                alias()
                 withCurrentCtx { available -> callback() }
             }
         """.trimIndent()
         check(source) { _, _, diagnostics ->
             val errors = diagnostics.filter { it.severity == DiagnosticSeverity.Error }
-            assertEquals(1, errors.size, errors.toString())
-            assertTrue("Missing context" in errors.single().message, errors.toString())
+            assertEquals(2, errors.size, errors.toString())
+            assertTrue(errors.all { "Missing context `space: PosContext`" in it.message }, errors.toString())
         }
     }
 }

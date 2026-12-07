@@ -8,6 +8,7 @@ import org.eclipse.lsp4j.InlayHintParams
 import org.eclipse.lsp4j.MarkupContent
 import org.eclipse.lsp4j.MarkupKind
 import org.eclipse.lsp4j.ParameterInformation
+import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.SignatureHelp
 import org.eclipse.lsp4j.SignatureHelpParams
@@ -19,11 +20,12 @@ import top.mcfpp.language.McfppDocumentationData
 
 internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspaceView) {
     fun documentation(params: HoverParams, analysis: MCFPPDocumentAnalysis): McfppDocumentationData? {
+        workspace.annotations.documentation(analysis, params.position)?.let { return it }
         val symbol = workspace.resolveSymbolAt(params, analysis) ?: return null
         val signature = if (symbol.kind in setOf(SymbolKind.Function, SymbolKind.Method, SymbolKind.Constructor)) {
-            buildSignatureLabel(symbol)
+            buildSignatureLabel(withInferredPredicate(symbol, analysis))
         } else {
-            val type = hoverType(symbol, analysis)
+            val type = hoverType(symbol, analysis, params.position)
             symbol.name + (type?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
         }
         return McfppDocumentationData(signature, symbol.documentation, symbol.namespaceName, symbol.containerName,
@@ -31,18 +33,22 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
     }
 
     fun hover(params: HoverParams, analysis: MCFPPDocumentAnalysis): Hover? {
+        workspace.annotations.documentation(analysis, params.position)?.let { annotation ->
+            return Hover(MarkupContent(MarkupKind.MARKDOWN, "```mcfpp\n${annotation.signature()}\n```"),
+                analysis.wordRange(params.position))
+        }
         val symbol = workspace.resolveSymbolAt(params, analysis) ?: return null
         val markdown = buildString {
             if (symbol.kind in setOf(SymbolKind.Function, SymbolKind.Method, SymbolKind.Constructor)) {
                 append("```mcfpp\n")
-                append(buildSignatureLabel(symbol))
+                append(buildSignatureLabel(withInferredPredicate(symbol, analysis)))
                 append("\n```")
             } else {
                 append(symbol.kind.name.lowercase())
                 append(" `")
                 append(symbol.name)
                 append('`')
-                hoverType(symbol, analysis)?.takeIf { it.isNotBlank() }?.let {
+                hoverType(symbol, analysis, params.position)?.takeIf { it.isNotBlank() }?.let {
                     append(" : `")
                     append(it)
                     append('`')
@@ -70,12 +76,20 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
         return hover
     }
 
-    private fun hoverType(symbol: MCFPPSymbol, analysis: MCFPPDocumentAnalysis): String? {
+    private fun withInferredPredicate(symbol: MCFPPSymbol, analysis: MCFPPDocumentAnalysis): MCFPPSymbol {
+        if (symbol.predicateComparison == null || symbol.typePredicate != null) return symbol
+        val owner = if (symbol.uri == analysis.uri) analysis else workspace.allAnalyses()[symbol.uri] ?: analysis
+        return symbol.copy(typePredicate = workspace.narrowing(owner).predicate(symbol))
+    }
+
+    private fun hoverType(symbol: MCFPPSymbol, analysis: MCFPPDocumentAnalysis, position: Position): String? {
         val owner = if (symbol.uri == analysis.uri) analysis else workspace.allAnalyses()[symbol.uri]
-        return symbol.typeName ?: owner?.let { declarationType(it, symbol) }
+        val start = analysis.wordRange(position)?.start ?: position
+        return workspace.narrowedReadType(analysis, symbol, start) ?: symbol.typeName ?: owner?.let { declarationType(it, symbol) }
     }
 
     fun signatureHelp(params: SignatureHelpParams, analysis: MCFPPDocumentAnalysis): SignatureHelp? {
+        workspace.annotations.signatureHelp(analysis, params.position)?.let { return it }
         val resolved = MCFPPCallContextFinder.findCandidates(analysis.text, params.position)
             .firstNotNullOfOrNull { context ->
                 val symbols = workspace.calls.resolveCallableSymbols(analysis, context, params.position)
@@ -97,6 +111,12 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
 
     fun inlayHint(params: InlayHintParams, analysis: MCFPPDocumentAnalysis): List<InlayHint> {
         val checker by lazy { workspace.typeChecker(analysis) }
+        val typeHints = MCFPPInferredTypeHints(workspace, analysis)
+        val targets = mutableMapOf<MCFPPReferenceOccurrence, MCFPPSymbol?>()
+        fun target(call: MCFPPReferenceOccurrence): MCFPPSymbol? {
+            if (call !in targets) targets[call] = workspace.calls.resolveCallTarget(analysis, call)
+            return targets[call]
+        }
         val inferredTypeHints = analysis.symbols
             .asSequence()
             .filter { symbol ->
@@ -106,7 +126,7 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
                     symbol.kind in setOf(SymbolKind.Variable, SymbolKind.Field) &&
                     containsPosition(params.range, symbol.selectionRange.end)
             }
-            .mapNotNull { symbol -> inferredTypeHint(symbol, checker) }
+            .mapNotNull { symbol -> inferredTypeHint(symbol, checker, typeHints) }
         val parameterHints = analysis.referenceOccurrencesByName.values
             .asSequence()
             .flatten()
@@ -114,9 +134,9 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
                 occurrence.isCall && (occurrence.normalArgumentRanges.asSequence() + occurrence.readOnlyArgumentRanges)
                     .any { containsPosition(params.range, it.start) }
             }
-            .flatMap { occurrence -> parameterInlayHints(analysis, occurrence).asSequence() }
+            .flatMap { occurrence -> parameterInlayHints(target(occurrence), occurrence).asSequence() }
             .filter { hint -> containsPosition(params.range, hint.position) }
-        val hints = (inferredTypeHints + parameterHints)
+        val hints = (inferredTypeHints + lambdaParameterHints(analysis, params.range, ::target, typeHints::at) + parameterHints)
             .distinctBy { hint -> listOf(hint.position.line, hint.position.character, hint.label.toString()).joinToString("|") }
             .sortedWith(compareBy({ it.position.line }, { it.position.character }))
             .toList()
@@ -126,22 +146,17 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
     private fun declarationType(analysis: MCFPPDocumentAnalysis, symbol: MCFPPSymbol): String? =
         workspace.typeChecker(analysis).declarationType(symbol)?.replace(")->", ") -> ")
 
-    private fun inferredTypeHint(symbol: MCFPPSymbol, checker: MCFPPTypeChecker): InlayHint? {
+    private fun inferredTypeHint(symbol: MCFPPSymbol, checker: MCFPPTypeChecker, hints: MCFPPInferredTypeHints): InlayHint? {
         if (symbol.initializer == null) return null
         val inferredType = checker.declarationType(symbol)?.replace(")->", ") -> ") ?: return null
-        return InlayHint(symbol.selectionRange.end, Either.forLeft(": $inferredType")).apply {
-            kind = InlayHintKind.Type
-            paddingLeft = false
-            paddingRight = true
-            setTooltip("Inferred MCFPP type")
-        }
+        return hints.at(symbol.selectionRange.end, inferredType)
     }
 
     private fun parameterInlayHints(
-        analysis: MCFPPDocumentAnalysis,
+        target: MCFPPSymbol?,
         occurrence: MCFPPReferenceOccurrence
     ): List<InlayHint> {
-        val target = workspace.calls.resolveCallTarget(analysis, occurrence) ?: return emptyList()
+        if (target == null) return emptyList()
         val readOnlyParameters = target.parameters.filter { it.isReadOnly }
         val normalParameters = target.parameters.filterNot { it.isReadOnly }
         return buildList {
@@ -155,7 +170,8 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
                 this,
                 normalParameters,
                 occurrence.normalArguments,
-                occurrence.normalArgumentRanges
+                if (occurrence.hasTrailingLambda) occurrence.normalArgumentRanges.dropLast(1)
+                else occurrence.normalArgumentRanges
             )
         }
     }

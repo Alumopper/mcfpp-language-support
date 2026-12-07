@@ -14,6 +14,7 @@ import org.eclipse.lsp4j.jsonrpc.messages.Either
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.api.resources.PackResources
 import top.mcfpp.api.resources.VanillaResources
+import top.mcfpp.language.AnnotationCatalog
 import java.net.URI
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
@@ -22,6 +23,10 @@ internal class MCFPPResourceQueries(private val workspace: MCFPPWorkspaceView, p
     private data class Reference(val kind: String, val id: String, val range: Range)
     private data class CompletionSite(val kinds: Set<String>, val prefix: String, val range: Range)
     private val vanillaByVersion = ConcurrentHashMap<String, VanillaResources>()
+
+    fun annotationKinds(analysis: MCFPPDocumentAnalysis): List<String> = AnnotationCatalog.resourceKinds(
+        vanilla(analysis).kinds(), projectIndex.resourcesForUri(analysis.uri)?.targets.orEmpty().keys.map { it.kind() }
+    )
 
     fun completions(analysis: MCFPPDocumentAnalysis, position: Position): List<CompletionItem>? {
         val site = references(analysis, position).firstOrNull()?.let {
@@ -134,6 +139,9 @@ internal class MCFPPResourceQueries(private val workspace: MCFPPWorkspaceView, p
     private fun incompleteStringSite(analysis: MCFPPDocumentAnalysis, position: Position): CompletionSite? {
         val text = analysis.analysisText
         val caret = MCFPPTextChanges.positionToOffset(text, position)
+        var prefixStart = caret
+        while (prefixStart > 0 && idCharacter(text[prefixStart - 1])) prefixStart--
+        if (text.getOrNull(prefixStart - 1) !in QUOTES) return null
         for (context in MCFPPCallContextFinder.findCandidates(text, position)) {
             if (context.argumentGroup != MCFPPArgumentGroup.NORMAL) continue
             val argument = context.arguments.last().trimStart()

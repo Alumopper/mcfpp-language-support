@@ -31,7 +31,8 @@ internal object MCFPPSemanticTokenLegend {
         "literal",
         "resourceLocation",
         "vector",
-        "mniFunction"
+        "mniFunction",
+        "smartCast"
     )
 
     val tokenModifiers = listOf(

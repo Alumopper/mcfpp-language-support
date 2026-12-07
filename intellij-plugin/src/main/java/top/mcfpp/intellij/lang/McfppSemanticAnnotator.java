@@ -21,6 +21,12 @@ public final class McfppSemanticAnnotator implements Annotator, DumbAware {
                         .textAttributes(com.intellij.openapi.editor.colors.CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)
                         .create();
             }
+            if (!McfppLspState.isRunning(file.getProject())) {
+                for (var problem : McfppTemplateLiterals.literalDiagnostics(file)) {
+                    holder.newAnnotation(HighlightSeverity.ERROR, problem.message())
+                            .range(new TextRange(problem.start(), problem.end())).create();
+                }
+            }
             return;
         }
         if (element.getFirstChild() != null || element.getNode() == null) {
@@ -39,9 +45,10 @@ public final class McfppSemanticAnnotator implements Annotator, DumbAware {
         if (McfppFileModels.versionAnalysis(file).inactiveRanges().stream().anyMatch(range ->
                 range.start() <= element.getTextOffset() && element.getTextOffset() < range.end())) return;
         boolean lspActive = McfppLspState.isRunning(file.getProject());
+        if (lspActive && identifier) return;
         McfppSemanticTokens.Analysis analysis = McfppFileModels.semanticAnalysis(file);
         if (identifier) {
-            if (!lspActive && "ref".equals(element.getText())) {
+            if ("ref".equals(element.getText())) {
                 holder.newAnnotation(HighlightSeverity.ERROR,
                                 "'ref expression' has been removed. Pass a ScoreRef or NBTRef<T> created from an explicit Minecraft address.")
                         .range(element).create();
@@ -61,8 +68,7 @@ public final class McfppSemanticAnnotator implements Annotator, DumbAware {
                     return;
                 }
             }
-            // When LSP is running, let LSP semanticTokensProvider own standard semantic coloring.
-            if (lspActive || key == null) return;
+            if (key == null) return;
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element)
                     .textAttributes(key)

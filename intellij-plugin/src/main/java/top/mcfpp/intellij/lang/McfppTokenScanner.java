@@ -15,8 +15,12 @@ import java.util.Map;
 /** Tokenizes source and supplies shared token range operations for the file model. */
 final class McfppTokenScanner {
     static final int MAX_HEADER_TOKENS = 256;
+    private static final java.util.regex.Pattern SIGNATURE_WHITESPACE = java.util.regex.Pattern.compile(
+            "(`[^`\\r\\n]+`|\"(?:[^\\\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')|\\s+");
 
-    record Token(IElementType type, String text, int start, int end, boolean newlineBefore) { }
+    record Token(IElementType type, String text, int start, int end, boolean newlineBefore) {
+        String name() { return McfppNames.canonical(text); }
+    }
     record Lexed(List<Token> tokens, Map<Integer, String> documentationBefore) { }
     record MatchData(Map<Integer, Integer> braces, Map<Integer, Integer> parentheses) { }
 
@@ -188,6 +192,7 @@ final class McfppTokenScanner {
     static String signature(String source, int start, int end) {
         if (start < 0 || end < start || start > source.length()) return "";
         String value = source.substring(start, Math.min(end, source.length()));
-        return value.replaceAll("\\s+", " ").strip();
+        return SIGNATURE_WHITESPACE.matcher(value).replaceAll(match -> match.group(1) == null
+                ? " " : java.util.regex.Matcher.quoteReplacement(match.group(1))).strip();
     }
 }

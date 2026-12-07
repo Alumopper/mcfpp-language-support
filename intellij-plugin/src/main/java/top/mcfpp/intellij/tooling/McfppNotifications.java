@@ -23,7 +23,7 @@ public final class McfppNotifications {
     public static void checkRenderAssets(Project project,java.nio.file.Path root) {
         if(project.isDisposed()) return;
         String configured=McfppSettings.get(project).minecraftAssetsPath;
-        String problem=McfppRenderAssets.problem(root,configured);
+        String problem=configured.isBlank() ? null : McfppRenderAssets.problem(root,configured);
         com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
             if(project.isDisposed() || !configured.equals(McfppSettings.get(project).minecraftAssetsPath)) return;
             var previous=project.getUserData(RESOURCE_WARNING);
@@ -32,8 +32,8 @@ public final class McfppNotifications {
                 project.putUserData(RESOURCE_WARNING,null);
             } else if(previous==null || previous.isExpired()) {
                 var notification=NotificationGroupManager.getInstance().getNotificationGroup("MCFPP")
-                    .createNotification("MCFPP render resources missing",problem,NotificationType.WARNING)
-                    .addAction(NotificationAction.createSimple("Choose Minecraft JAR…",() ->
+                    .createNotification("Minecraft render resource path is invalid",problem,NotificationType.WARNING)
+                    .addAction(NotificationAction.createSimple("Configure Minecraft client resources…",() ->
                         ShowSettingsUtil.getInstance().showSettingsDialog(project,McfppSettingsConfigurable.class,
                             McfppSettingsConfigurable::focusMinecraftAssets)));
                 project.putUserData(RESOURCE_WARNING,notification);

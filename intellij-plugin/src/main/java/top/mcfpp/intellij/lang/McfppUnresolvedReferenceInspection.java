@@ -1,13 +1,11 @@
 package top.mcfpp.intellij.lang;
 
-import com.intellij.codeInsight.daemon.HighlightDisplayKey;
 import com.intellij.codeInspection.IntentionWrapper;
 import com.intellij.codeInspection.LocalInspectionTool;
 import com.intellij.codeInspection.LocalQuickFix;
 import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.codeInspection.ProblemsHolder;
 import com.intellij.openapi.project.DumbService;
-import com.intellij.profile.codeInspection.InspectionProjectProfileManager;
 import com.intellij.psi.*;
 import com.intellij.psi.util.CachedValueProvider;
 import com.intellij.psi.util.CachedValuesManager;
@@ -22,6 +20,7 @@ public final class McfppUnresolvedReferenceInspection extends LocalInspectionToo
     private static final Set<String> UNSUPPORTED_SYNTAX = Set.of("interface", "operator", "get", "set", "impl", "=>");
 
     @Override public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder, boolean onTheFly) {
+        if (McfppLspState.isRunning(holder.getProject())) return PsiElementVisitor.EMPTY_VISITOR;
         return new PsiElementVisitor() {
             @Override public void visitElement(@NotNull PsiElement element) {
                 if (!canCheck(element) || isResolved(element)) return;
@@ -47,13 +46,14 @@ public final class McfppUnresolvedReferenceInspection extends LocalInspectionToo
     }
 
     static boolean isResolved(PsiElement element) {
-        if (top.mcfpp.language.EnumProperties.TYPES.containsKey(element.getText())) {
+        if (top.mcfpp.language.EnumProperties.type(element.getText(), null) != null) {
             var file = element.getContainingFile();
             var source = file.getViewProvider().getContents();
             int dot = element.getTextOffset() - 1;
             while (dot >= 0 && Character.isWhitespace(source.charAt(dot))) dot--;
-            String receiver = top.mcfpp.language.MemberExpressions.receiverBefore(source, dot);
+            String receiver = McfppTypes.memberReceiver(file, dot);
             if (receiver != null) {
+                if ("length".equals(element.getText()) && McfppVectorExpressions.callable(element) != null) return true;
                 var enumeration = McfppTemplateLiterals.enumAccess(file, receiver, element.getTextOffset());
                 if (enumeration != null && enumeration.value()) return true;
             }
@@ -64,17 +64,6 @@ public final class McfppUnresolvedReferenceInspection extends LocalInspectionToo
             } else if (reference.resolve() != null) return true;
         }
         return false;
-    }
-
-    public static boolean ownsDiagnostic(PsiElement element) {
-        if (element == null || !canCheck(element) || isResolved(element) ||
-                !com.intellij.codeInsight.daemon.impl.analysis.HighlightingLevelManager
-                        .getInstance(element.getProject()).shouldInspect(element.getContainingFile())) return false;
-        HighlightDisplayKey key = HighlightDisplayKey.find(SHORT_NAME);
-        var profile = InspectionProjectProfileManager.getInstance(element.getProject()).getCurrentProfile();
-        return key != null && profile.isToolEnabled(key, element) &&
-                profile.getUnwrappedTool(SHORT_NAME, element) instanceof McfppUnresolvedReferenceInspection tool &&
-                !tool.isSuppressedFor(element);
     }
 
     static boolean canCheck(PsiElement element) {

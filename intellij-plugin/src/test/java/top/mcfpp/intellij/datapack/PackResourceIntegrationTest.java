@@ -30,6 +30,29 @@ public final class PackResourceIntegrationTest extends McfppJavaFixtureTestCase 
     }
     private PsiFile raw() { return myFixture.addFileToProject("src/main/resources/data/demo/function/raw.mcfunction", "say raw\n"); }
     private PsiFile callback() { return myFixture.addFileToProject("src/main/mcfpp/main.mcfpp", "func handleUse() {}\n"); }
+
+    public void testResourceAnnotationCompletesItsNameAndKindAndShowsParameterInfo() {
+        myFixture.configureByText("annotation.mcfpp", "func use(first: int, @<caret>id: string) {}");
+        completeResourceItem("@Resource");
+        myFixture.checkResult("func use(first: int, @Resource(\"<caret>\") id: string) {}");
+        String hint = myFixture.getParameterInfoAtCaret();
+        assertNotNull(hint);
+        assertTrue(hint, hint.contains("@Resource(<b>kind: string</b>)"));
+
+        myFixture.configureByText("annotation.mcfpp", "func use(@Resource(\"ef<caret>\") id: string) {}");
+        completeResourceItem("effect");
+        myFixture.checkResult("func use(@Resource(\"effect<caret>\") id: string) {}");
+    }
+
+    private void completeResourceItem(String label) {
+        var choices = myFixture.completeBasic();
+        if (choices != null) {
+            var item = Arrays.stream(choices).filter(choice -> choice.getLookupString().equals(label)).findFirst().orElseThrow();
+            myFixture.getLookup().setCurrentItem(item);
+            myFixture.finishLookup('\n');
+        }
+    }
+
     private PsiReference reference(PsiFile file, String text) {
         var ref = file.findReferenceAt(file.getText().indexOf(text) + 2); assertNotNull(file.getName() + ": " + text, ref); return ref;
     }

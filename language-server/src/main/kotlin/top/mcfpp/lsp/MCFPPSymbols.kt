@@ -1,6 +1,7 @@
 package top.mcfpp.lsp
 
 import org.eclipse.lsp4j.SymbolKind
+import top.mcfpp.language.McfppCodeMask
 
 internal val IDENTIFIER_REGEX = Regex("[A-Za-z_][A-Za-z0-9_]*")
 internal val CALLABLE_SYMBOL_KINDS = setOf(SymbolKind.Function, SymbolKind.Method, SymbolKind.Constructor)
@@ -18,22 +19,24 @@ internal fun typeParameterSubstitutions(
     symbol: MCFPPSymbol,
     readOnlyArguments: List<String>
 ): Map<String, String> = symbol.parameters
-    .filter { it.isReadOnly && normalizeTypeName(it.typeName).equals("type", ignoreCase = true) }
+    .filter { it.isReadOnly }
     .zip(readOnlyArguments)
     .mapNotNull { (parameter, argument) ->
+        if (!normalizeTypeName(parameter.typeName).equals("type", ignoreCase = true)) return@mapNotNull null
         val name = parameter.name ?: return@mapNotNull null
         argument.trim().takeIf { it.isNotEmpty() }?.let { name to it }
     }
     .toMap()
 
 internal fun substituteTypeParameters(typeName: String, substitutions: Map<String, String>): String {
-    return substitutions.entries.fold(typeName) { current, (parameter, argument) ->
-        current.replace(
-            Regex("(?<![A-Za-z0-9_])${Regex.escape(parameter)}(?![A-Za-z0-9_])"),
-            Regex.escapeReplacement(argument)
-        )
+    if (substitutions.isEmpty()) return typeName
+    val mask = McfppCodeMask.scan(typeName, typeName.length)
+    return TYPE_WORD.replace(typeName) { match ->
+        if (mask.includes(match.range.first)) substitutions[match.value] ?: match.value else match.value
     }
 }
+
+private val TYPE_WORD = Regex("[\\p{L}_][\\p{L}\\p{Nd}_]*")
 
 internal fun buildSignatureLabel(symbol: MCFPPSymbol, displayName: String = symbol.name): String = buildString {
     if (symbol.contextParameters.isNotEmpty()) append(symbol.contextParameters.joinToString(", ", "context(", ") ") { it.label() })
@@ -47,7 +50,7 @@ internal fun buildSignatureLabel(symbol: MCFPPSymbol, displayName: String = symb
     append('(')
     append(symbol.parameters.filterNot { it.isReadOnly }.joinToString(", ") { it.label() })
     append(')')
-    symbol.typeName
+    (symbol.typePredicate?.let { "${top.mcfpp.syntax.IdentifierSyntax.sourceSpelling(it.parameter)} is ${it.target}" } ?: symbol.typeName)
         ?.takeIf { it.isNotBlank() && it != "void" && symbol.kind != SymbolKind.Constructor }
         ?.let { append(": ").append(it) }
 }
@@ -98,7 +101,10 @@ internal fun lastTopLevelMemberSeparator(expression: String): Int {
     var parentheses = 0
     var brackets = 0
     var angles = 0
+    var escapedIdentifier = false
     for (index in expression.indices.reversed()) {
+        if (expression[index] == '`') escapedIdentifier = !escapedIdentifier
+        if (escapedIdentifier) continue
         when (expression[index]) {
             ')' -> parentheses++
             '(' -> if (parentheses > 0) parentheses--

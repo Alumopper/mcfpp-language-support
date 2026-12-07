@@ -19,6 +19,7 @@ final class McfppImportLayout {
             if (braces != 0 || !token.text().equals("import")) continue;
             int end = i + 1;
             while (end < tokens.size() && tokens.get(end).type() != McfppTokenTypes.SEMICOLON &&
+                    !tokens.get(end).trivia() &&
                     !hasNewline(source, tokens.get(end - 1).end(), tokens.get(end).start())) end++;
             boolean semicolon = end < tokens.size() && tokens.get(end).type() == McfppTokenTypes.SEMICOLON;
             McfppImport value = parse(tokens.subList(i + 1, end));
@@ -35,7 +36,7 @@ final class McfppImportLayout {
         while (i < tokens.size() && !tokens.get(i).text().equals(":")) {
             String text = tokens.get(i++).text();
             if (word ? !McfppNames.isIdentifier(text) : !text.equals(".")) return null;
-            namespace.append(text);
+            namespace.append(McfppNames.canonical(text));
             word = !word;
         }
         if (namespace.isEmpty() || word || ++i >= tokens.size()) return null;
@@ -47,7 +48,8 @@ final class McfppImportLayout {
             alias = tokens.get(i++).text();
             if (!McfppNames.isIdentifier(alias)) return null;
         }
-        return i == tokens.size() ? new McfppImport(namespace.toString(), name, alias) : null;
+        return i == tokens.size() ? new McfppImport(namespace.toString(), McfppNames.canonical(name),
+                alias == null ? null : McfppNames.canonical(alias)) : null;
     }
 
     static int insertionOffset(String source) {

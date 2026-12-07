@@ -15,22 +15,30 @@ public final class ContextBuiltins {
         "EntityExecutionContext", List.of("ExecutionContext", "EntityContext"), "RelationContext", List.of("EntityExecutionContext"));
     public static final List<String> RELATIONS = List.of("onPassengers", "onVehicle", "onOrigin", "onOwner",
         "onController", "onLeasher", "onTarget", "onAttacker");
+    public static final String FIRST_PASSENGER = "tryFirstPassenger";
     public static final List<String> ENTRIES = List.of("withCurrentCtx", "withPosCtx", "withEntityCtx", "withPositionedCtx",
         "withRotationCtx", "withFacingCtx", "withDimensionCtx", "withAlignedCtx", "withAnchorCtx", "withHeightmapCtx",
         "withSummonedCtx", "forEach", "forEachAt");
     private static final Map<String, List<EntityBuiltins.Member>> MEMBERS = new LinkedHashMap<>();
     static {
         MEMBERS.put("DimensionContext", List.of(field("dimension", "ContextDimension")));
-        MEMBERS.put("PosContext", List.of(field("pos", "ContextPosition")));
+        MEMBERS.put("PosContext", List.of(field("pos", "ContextPosition"), field("block", "BlockRef")));
         MEMBERS.put("RotationContext", List.of(field("rotation", "ContextRotation")));
         MEMBERS.put("AnchorContext", List.of(field("anchor", "ContextAnchor")));
-        MEMBERS.put("EntityContext", List.of(field("executor", "entity")));
+        List<EntityBuiltins.Member> relations = new ArrayList<>();
+        for (String name : RELATIONS) relations.add(entry(name, "", "RelationContext"));
+        relations.add(method(FIRST_PASSENGER, "bool", "predicate: (RelationContext) -> bool, action: (RelationContext) -> void",
+            "Checks direct passengers in order. Runs the action for the first match and returns whether a passenger matched."));
+        List<EntityBuiltins.Member> entity = new ArrayList<>(relations);
+        entity.addFirst(field("executor", "entity"));
+        MEMBERS.put("EntityContext", List.copyOf(entity));
         List<EntityBuiltins.Member> execution = new ArrayList<>();
         execution.add(method("local", "ContextPosition", "x: double, y: double, z: double", "A position bound to this context's executor, rotation and anchor."));
-        for (String name : RELATIONS) execution.add(entry(name, "", "RelationContext"));
+        execution.addAll(relations);
         MEMBERS.put("ExecutionContext", List.copyOf(execution));
-        MEMBERS.put("ContextPosition", List.of(method("offset", "ContextPosition", "x: double, y: double, z: double",
-            "Adds a world-coordinate offset while retaining this position's source identity and dimension.")));
+        MEMBERS.put("ContextPosition", List.of(field("block", "BlockRef"),
+            method("offset", "ContextPosition", "x: double, y: double, z: double",
+                "Adds a world-coordinate offset while retaining this position's source identity and dimension.")));
     }
     private static EntityBuiltins.Member field(String name, String type) {
         return new EntityBuiltins.Member(name, type, null, false, name + ": " + type,
@@ -59,7 +67,8 @@ public final class ContextBuiltins {
             entry("withSummonedCtx", "entityType: EntityType", "EntityExecutionContext"));
     }
     public static boolean isType(String type) { return TYPES.contains(EntityBuiltins.simple(type)); }
-    public static boolean isEntry(String name) { return ENTRIES.contains(name) || RELATIONS.contains(name); }
+    public static boolean isEntry(String name) { return ENTRIES.contains(name) || isRelation(name); }
+    private static boolean isRelation(String name) { return RELATIONS.contains(name) || FIRST_PASSENGER.equals(name); }
     public static List<String> parents(String type) { return PARENTS.getOrDefault(EntityBuiltins.simple(type), List.of()); }
     public static List<String> owners(String type) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
@@ -72,58 +81,63 @@ public final class ContextBuiltins {
     public static List<EntityBuiltins.Member> members(String type) {
         LinkedHashMap<String, EntityBuiltins.Member> result = new LinkedHashMap<>();
         for (String owner : owners(type)) for (var member : MEMBERS.getOrDefault(owner, List.of())) result.putIfAbsent(member.name(), member);
-        // An entity-only view can also be a relation origin, without exposing spatial components.
-        if (isSubtype(type, "EntityContext")) for (String name : RELATIONS) result.putIfAbsent(name, entry(name, "", "RelationContext"));
         return List.copyOf(result.values());
     }
     public static Map<String, List<EntityBuiltins.Member>> declaredMembers() { return Collections.unmodifiableMap(MEMBERS); }
     public static String callbackType(String name, String ambient) {
-        if (RELATIONS.contains(name)) return "RelationContext";
+        if (isRelation(name)) return "RelationContext";
         if (name.equals("forEach") || name.equals("forEachAt")) return "EntityExecutionContext";
         if (name.equals("withEntityCtx") || name.equals("withSummonedCtx")) return "EntityExecutionContext";
         if (isSubtype(ambient, "RelationContext")) return "RelationContext";
         return isSubtype(ambient, "EntityContext") ? "EntityExecutionContext" : "ExecutionContext";
     }
-    /** Locate the direct context call for a trailing or parenthesized inline callback. */
+    public record Callback(String entry, String resultType) {}
+
     public static String entryBefore(String source, int offset) {
-        StringBuilder code = new StringBuilder(source.substring(0, Math.min(offset, source.length())));
-        char string = 0; boolean escapedString = false, lineComment = false, blockComment = false;
-        for (int i = 0; i < code.length(); i++) {
-            char ch = source.charAt(i), next = i + 1 < code.length() ? source.charAt(i + 1) : 0;
-            if (lineComment && ch == '\n') lineComment = false;
-            if (blockComment && ch == '*' && next == '/') { code.setCharAt(i++, ' '); code.setCharAt(i, ' '); blockComment = false; continue; }
-            if (string == 0 && !lineComment && !blockComment && ch == '/' && (next == '/' || next == '*')) {
-                lineComment = next == '/'; blockComment = next == '*';
-                code.setCharAt(i++, ' '); code.setCharAt(i, ' '); continue;
-            }
-            if (string == 0 && !lineComment && !blockComment && (ch == '"' || ch == '\'')) { string = ch; code.setCharAt(i, ' '); continue; }
-            if (string != 0) {
-                if (ch == string && !escapedString) string = 0;
-                escapedString = ch == '\\' && !escapedString;
-                if (ch != '\n') code.setCharAt(i, ' ');
-            } else if ((lineComment || blockComment) && ch != '\n') code.setCharAt(i, ' ');
+        Callback callback = callbackBefore(source, offset);
+        return callback == null ? null : callback.entry();
+    }
+
+    /** Locate a callback at the start of an argument or immediately after the call. */
+    public static Callback callbackBefore(String source, int offset) {
+        int end = Math.min(offset, source.length());
+        McfppCodeMask code = McfppCodeMask.scan(source, end);
+        int last = previousCode(source, code, end - 1);
+        if (last < code.start()) return null;
+        char previous = source.charAt(last);
+        int nameEnd = last;
+        if (previous == '(' || previous == ',' || previous == ')') {
+            int open = previous == '(' ? last : openingParenthesis(source, code, last);
+            if (open < 0) return null;
+            nameEnd = previousCode(source, code, open - 1);
         }
-        String prefix = code.toString();
-        var matcher = java.util.regex.Pattern.compile("\\b(" + String.join("|", ENTRIES) + "|" + String.join("|", RELATIONS) + ")\\b").matcher(prefix);
-        String result = null;
-        while (matcher.find()) {
-            String tail = prefix.substring(matcher.end()).strip();
-            if (tail.isEmpty()) { result = matcher.group(); continue; }
-            if (!tail.startsWith("(")) continue;
-            int depth = 0; char quote = 0; boolean escaped = false, valid = true;
-            for (int i = 0; i < tail.length(); i++) {
-                char ch = tail.charAt(i);
-                if (quote != 0) {
-                    if (ch == quote && !escaped) quote = 0;
-                    escaped = ch == '\\' && !escaped;
-                } else if (ch == '"' || ch == '\'') quote = ch;
-                else if (ch == '(') depth++;
-                else if (ch == ')' && --depth == 0 && !tail.substring(i + 1).isBlank()) { valid = false; break; }
-                else if (ch == '{' || ch == '}' || ch == ';') { valid = false; break; }
+        int start = nameEnd + 1;
+        while (start > code.start() && code.includes(start - 1) && Character.isUnicodeIdentifierPart(source.charAt(start - 1))) start--;
+        String entry = source.substring(start, nameEnd + 1);
+        if (!isEntry(entry)) return null;
+        return new Callback(entry, FIRST_PASSENGER.equals(entry) && previous == '(' ? "bool" : "void");
+    }
+
+    private static int previousCode(String source, McfppCodeMask code, int offset) {
+        while (offset >= code.start() && (!code.includes(offset) || Character.isWhitespace(source.charAt(offset)))) offset--;
+        return offset;
+    }
+
+    private static int openingParenthesis(String source, McfppCodeMask code, int end) {
+        int parentheses = 0, braces = 0, brackets = 0;
+        for (int i = end - 1; i >= code.start(); i--) {
+            if (!code.includes(i)) continue;
+            switch (source.charAt(i)) {
+                case '}' -> braces++;
+                case '{' -> { if (braces-- == 0) return -1; }
+                case ']' -> brackets++;
+                case '[' -> { if (brackets-- == 0) return -1; }
+                case ')' -> { if (braces == 0 && brackets == 0) parentheses++; }
+                case '(' -> { if (braces == 0 && brackets == 0 && parentheses-- == 0) return i; }
+                case ';' -> { if (braces == 0 && brackets == 0 && parentheses == 0) return -1; }
             }
-            if (valid && quote == 0 && (depth == 0 || depth == 1 && (tail.endsWith(",") || tail.equals("(")))) result = matcher.group();
         }
-        return result;
+        return -1;
     }
     public static String source() {
         StringBuilder text = new StringBuilder();
@@ -135,7 +149,6 @@ public final class ContextBuiltins {
                 text.append("    /// ").append(member.documentation()).append('\n').append("    ");
                 text.append(member.function() ? member.signature() + " {}" : "var " + member.name() + ": " + member.type() + ";").append('\n');
             }
-            if (type.equals("EntityContext")) for (String name : RELATIONS) text.append("    ").append(entry(name, "", "RelationContext").signature()).append(" {}\n");
             text.append("}\n");
         }
         for (var entry : globals()) text.append("/// ").append(entry.documentation()).append('\n').append(entry.signature()).append(" {}\n");

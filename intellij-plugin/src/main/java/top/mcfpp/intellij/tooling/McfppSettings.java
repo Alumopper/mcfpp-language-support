@@ -8,7 +8,7 @@ import org.jetbrains.annotations.NotNull;
 @Service(Service.Level.PROJECT)
 @State(name = "McfppSettings", storages = @Storage("mcfpp.xml"))
 public final class McfppSettings implements PersistentStateComponent<McfppSettings> {
-    public String compilerJar = "";
+    public volatile String compilerJar = "";
     public String javaHome = "";
     public String nodePath = "";
     public String dpsJavaPath = "";

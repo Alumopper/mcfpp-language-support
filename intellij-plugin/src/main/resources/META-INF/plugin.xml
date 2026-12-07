@@ -21,6 +21,14 @@
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Minecraft Shader" language="MinecraftShader" implementationClass="top.mcfpp.intellij.shader.ShaderFileType" fieldName="INSTANCE"/>
+        <fileTypeDetector implementation="top.mcfpp.intellij.shader.ShaderFileType$Detector"/>
+        <lang.parserDefinition language="MinecraftShader" implementationClass="top.mcfpp.intellij.shader.ShaderParserDefinition"/>
+        <lang.syntaxHighlighterFactory language="MinecraftShader" implementationClass="top.mcfpp.intellij.shader.ShaderHighlighter"/>
+        <externalAnnotator language="MinecraftShader" implementationClass="top.mcfpp.intellij.shader.ShaderAnnotator"/>
+        <completion.contributor language="MinecraftShader" implementationClass="top.mcfpp.intellij.shader.ShaderCompletion"/>
+        <lang.documentationProvider language="MinecraftShader" implementationClass="top.mcfpp.intellij.shader.ShaderDocumentation"/>
+        <gotoDeclarationHandler implementation="top.mcfpp.intellij.shader.ShaderNavigation"/>
         <additionalTextAttributes scheme="Default" file="colorSchemes/McfppDefault.xml"/>
         <additionalTextAttributes scheme="Darcula" file="colorSchemes/McfppDarcula.xml"/>
         <notificationGroup id="MCFPP" displayType="BALLOON" isLogByDefault="true"/>
@@ -103,6 +111,8 @@
                 language="MinecraftFunction"
                 implementationClass="top.mcfpp.intellij.command.MinecraftCommandCompletionConfidence"/>
         <typedHandler implementation="top.mcfpp.intellij.command.MinecraftCommandTypedHandler"/>
+        <typedHandler implementation="top.mcfpp.intellij.lang.McfppAnnotationEditor"/>
+        <annotator language="MCFPP" implementationClass="top.mcfpp.intellij.lang.McfppAnnotationEditor"/>
         <codeInsight.parameterInfo
                 language="MCFPP"
                 implementationClass="top.mcfpp.intellij.lang.McfppParameterInfoHandler"/>
@@ -115,6 +125,9 @@
         <lang.refactoringSupport
                 language="MCFPP"
                 implementationClass="top.mcfpp.intellij.lang.McfppRefactoringSupportProvider"/>
+        <lang.namesValidator
+                language="MCFPP"
+                implementationClass="top.mcfpp.intellij.lang.McfppNamesValidator"/>
         <lang.psiStructureViewFactory
                 language="MCFPP"
                 implementationClass="top.mcfpp.intellij.lang.McfppStructureViewFactory"/>

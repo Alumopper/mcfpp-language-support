@@ -35,6 +35,23 @@ public final class StructuralTypes {
         return parts.size() > 1 ? parts : List.of();
     }
 
+    public static String compact(String type) {
+        StringBuilder result = new StringBuilder(type.length());
+        char quote = 0;
+        for (int i = 0; i < type.length(); i++) {
+            char c = type.charAt(i);
+            if (quote != 0) {
+                result.append(c);
+                if (c == '\\' && quote != '`' && i + 1 < type.length()) result.append(type.charAt(++i));
+                else if (c == quote) quote = 0;
+            } else if (!Character.isWhitespace(c)) {
+                if (c == '\'' || c == '"' || c == '`') quote = c;
+                result.append(c);
+            }
+        }
+        return result.toString();
+    }
+
     /** Null indicates a named type or a function, rather than an object contract. */
     public static List<Field> fields(String type) {
         String text = type.strip();

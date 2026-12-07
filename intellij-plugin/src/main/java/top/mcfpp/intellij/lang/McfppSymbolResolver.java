@@ -28,7 +28,7 @@ final class McfppSymbolResolver {
         PsiFile currentFile = usage.getContainingFile();
         if (!(currentFile instanceof McfppFile)) return List.of();
         McfppFileModel currentModel = McfppFileModels.get(currentFile);
-        String usedName = usage.getText();
+        String usedName = McfppNames.canonical(usage.getText());
         int offset = usage.getTextOffset();
         List<PsiElement> literalFields = McfppTemplateLiterals.fieldTargets(currentFile, offset);
         if (literalFields != null) return literalFields;
@@ -59,11 +59,18 @@ final class McfppSymbolResolver {
         }
 
         Project project = usage.getProject();
-        if (!context.callPosition() && !context.typePosition() && context.namespaceQualifier() == null) {
-            var enumeration = McfppTemplateLiterals.enumAccess(currentFile, context.ownerQualifier(), offset);
+        if (!context.callPosition() && context.namespaceQualifier() == null &&
+                (context.ownerQualifier() != null || !context.typePosition())) {
+            int dot = UsageContext.previousNonWhitespace(currentFile.getText(), offset - 1);
+            var receiver = McfppTypes.memberReceiver(currentFile, dot);
+            var enumeration = McfppTemplateLiterals.enumAccess(currentFile, receiver, offset);
             if (enumeration != null && !enumeration.value()) {
                 var member = enumeration.members().stream().filter(it -> it.name().equals(usedName)).findFirst();
-                if (member.isPresent()) return List.of(elementFor(enumeration.file(), member.get()));
+                if (member.isPresent()) {
+                    var target = elementFor(enumeration.file(), member.get());
+                    if (target != null) return List.of(target);
+                }
+                if (receiver != null) return List.of();
             }
         }
         if (context.ownerQualifier() == null && context.namespaceQualifier() == null) {
@@ -71,7 +78,8 @@ final class McfppSymbolResolver {
             if (builtin != null) return List.of(builtin);
         }
         if (context.ownerQualifier() != null) {
-            String owner = resolveOwnerQualifier(context.ownerQualifier(), currentModel, offset);
+            String owner = McfppTemplateLiterals.expressionType(currentFile, context.ownerQualifier(), offset);
+            if (owner == null) owner = resolveOwnerQualifier(context.ownerQualifier(), currentModel, offset);
             PsiElement builtin = McfppEntityApi.member(project, owner, usedName);
             if (builtin != null) return List.of(builtin);
         }
@@ -90,15 +98,22 @@ final class McfppSymbolResolver {
 
         Set<String> seen = new HashSet<>();
         List<Candidate> candidates = new ArrayList<>();
+        for (McfppSymbol symbol : currentModel.projectSymbols()) {
+            if (!indexedNames.contains(symbol.name())) continue;
+            int score = score(symbol, currentFile, currentFile, currentModel, usedName, context, offset);
+            if (score >= 0) candidates.add(new Candidate(currentFile, symbol, score));
+        }
         GlobalSearchScope scope = GlobalSearchScope.allScope(project);
         FileBasedIndex index = FileBasedIndex.getInstance();
         PsiManager psiManager = PsiManager.getInstance(project);
+        VirtualFile currentVirtualFile = currentFile.getVirtualFile();
         for (String indexedName : indexedNames) {
             LinkedHashSet<VirtualFile> sourceFiles = new LinkedHashSet<>(
                     index.getContainingFiles(McfppSymbolIndex.NAME, indexedName, scope));
             sourceFiles.addAll(McfppExternalLibraryIndex.filesForName(project, indexedName));
             for (VirtualFile virtualFile : sourceFiles) {
                 ProgressManager.checkCanceled();
+                if (virtualFile.equals(currentVirtualFile)) continue;
                 PsiFile file = psiManager.findFile(virtualFile);
                 if (!(file instanceof McfppFile)) continue;
                 McfppFileModel model = McfppFileModels.get(file);
@@ -173,6 +188,8 @@ final class McfppSymbolResolver {
     }
 
     static @NotNull List<McfppCallableInfo> findCallables(@NotNull PsiElement usage) {
+        var builtin = McfppVectorExpressions.callable(usage);
+        if (builtin != null) return List.of(builtin);
         List<McfppCallableInfo> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (PsiElement target : resolve(usage)) {
@@ -181,9 +198,17 @@ final class McfppSymbolResolver {
             McfppSymbol symbol = model.declarationAt(target.getTextOffset());
             if (symbol == null) continue;
             if (symbol.kind() == McfppSymbolKind.FUNCTION || symbol.kind() == McfppSymbolKind.CONSTRUCTOR) {
-                if (seen.add(symbol.qualifiedName() + '\n' + symbol.signature())) {
-                    result.add(McfppCallableInfo.from(symbol));
+                String signature = symbol.signature();
+                if (top.mcfpp.language.NbtBuiltins.REFERENCE_SOURCE_OWNER.equals(symbol.owner())) {
+                    PsiFile caller = usage.getContainingFile();
+                    var context = UsageContext.create(caller.getViewProvider().getContents(), usage);
+                    var member = top.mcfpp.language.NbtBuiltins.member(
+                            context.ownerQualifier() == null ? null : resolveOwnerQualifier(context.ownerQualifier(),
+                                    McfppFileModels.get(caller), usage.getTextOffset()), symbol.name());
+                    if (member != null) signature = member.signature();
                 }
+                if (seen.add(symbol.qualifiedName() + '\n' + signature))
+                    result.add(McfppCallableInfo.fromSignature(signature));
             } else if (symbol.kind().isType()) {
                 List<McfppSymbol> constructors = model.symbols().stream()
                         .filter(candidate -> candidate.kind() == McfppSymbolKind.CONSTRUCTOR)
@@ -313,7 +338,7 @@ final class McfppSymbolResolver {
                 for (int index = 0; index < parameterTypes.size(); index++) {
                     String expected = parameterTypes.get(index);
                     String actual = context.argumentTypes().get(index);
-                    if (expected.equals(actual)) score += 80;
+                    if (expected.equals(actual) || expected.endsWith(":" + actual)) score += 80;
                     else if ("any".equals(expected)) score += 15;
                     else if (!"any".equals(actual)) score -= 30;
                 }
@@ -343,7 +368,7 @@ final class McfppSymbolResolver {
             return owner == null ? qualifier : owner;
         }
         String inferred = McfppTypes.receiverType(qualifier, model, usageOffset);
-        if (inferred != null && !inferred.equals(qualifier)) return inferred;
+        if (inferred != null && !inferred.equals(qualifier)) return simpleOwnerType(inferred);
         List<McfppSymbol> variables = model.visibleLocalSymbols(qualifier, usageOffset);
         if (!variables.isEmpty()) {
             String declaredType = McfppTypes.declaredType(variables.getFirst());
@@ -351,13 +376,20 @@ final class McfppSymbolResolver {
                 for (McfppImport imported : model.imports()) {
                     if (!imported.isWildcard() && declaredType.equals(imported.alias())) return imported.importedName();
                 }
-                return declaredType;
+                return simpleOwnerType(declaredType);
             }
         }
         for (McfppImport imported : model.imports()) {
             if (!imported.isWildcard() && qualifier.equals(imported.alias())) return imported.importedName();
         }
         return qualifier;
+    }
+
+    private static String simpleOwnerType(String type) {
+        if (type.startsWith("(") || type.startsWith("{") || type.startsWith("context(")) return type;
+        int generic = McfppTypes.genericOffset(type);
+        int namespace = McfppTypes.lastTokenOffset(generic < 0 ? type : type.substring(0, generic), McfppTokenTypes.COLON);
+        return type.substring(namespace + 1).strip();
     }
 
     private static String enclosingType(McfppFileModel model, int offset) {

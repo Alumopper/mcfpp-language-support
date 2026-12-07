@@ -1,7 +1,11 @@
 package top.mcfpp.intellij.lang;
 
 import com.intellij.psi.tree.IElementType;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.CommonTokenStream;
 import org.jetbrains.annotations.Nullable;
+import top.mcfpp.antlr.mcfppLexer;
+import top.mcfpp.antlr.mcfppParser;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -66,7 +70,7 @@ final class McfppScopeBinder {
             int end = fieldDeclarationEnd(tokens, name, source.length());
             drafts.add(new Draft(
                     kind,
-                    tokens.get(name).text(),
+                    tokens.get(name).name(),
                     typeOwner,
                     modifierStart(tokens, index),
                     tokens.get(name).start(),
@@ -163,15 +167,15 @@ final class McfppScopeBinder {
                     int name = nextCode(tokens, start);
                     if (name >= 0 && name < i && tokens.get(name).type() == McfppTokenTypes.IDENTIFIER) {
                         String signature = source.substring(tokens.get(name).start(), tokens.get(i).start()).trim();
-                        if (contextType != null && !signature.contains(":")) signature += ": " + contextType;
-                        drafts.add(new Draft(McfppSymbolKind.PARAMETER, tokens.get(name).text(), "<lambda>",
+                        if (contextType != null && McfppTypes.annotationOffset(signature) < 0) signature += ": " + contextType;
+                        drafts.add(new Draft(McfppSymbolKind.PARAMETER, tokens.get(name).name(), "<lambda>",
                                 tokens.get(name).start(), tokens.get(name).start(), tokens.get(name).end(), -1,
                                 tokens.get(name).end(), tokens.get(open).start(), end, signature, "Lambda parameter"));
                     }
                     start = i + 1;
                 }
             } else {
-                if (contextType != null) continue;
+                if (contextType != null && !top.mcfpp.language.ContextBuiltins.FIRST_PASSENGER.equals(entry)) continue;
                 // An implicit parameter exists only in a callback-shaped expression, not a control-flow block.
                 int before = previousCode(tokens, open - 1);
                 int receiverDot = previousCode(tokens, before - 1);
@@ -190,7 +194,7 @@ final class McfppScopeBinder {
                 for (int i = open + 1; i < close; i++) if ("it".equals(tokens.get(i).text())) {
                     drafts.add(new Draft(McfppSymbolKind.PARAMETER, "it", "<lambda>", tokens.get(open).start(),
                             tokens.get(open).start(), tokens.get(open).end(), -1, tokens.get(open).end(),
-                            tokens.get(open).start(), end, "it", "Implicit lambda parameter"));
+                            tokens.get(open).start(), end, contextType == null ? "it" : "it: " + contextType, "Implicit lambda parameter"));
                     break;
                 }
             }
@@ -223,7 +227,7 @@ final class McfppScopeBinder {
                 : signature(source, tokens.get(first).start(), tokens.get(last).end());
         drafts.add(new Draft(
                 McfppSymbolKind.PARAMETER,
-                tokens.get(name).text(),
+                tokens.get(name).name(),
                 container.kind == McfppSymbolKind.TYPE ? container.name : container.owner,
                 tokens.get(name).start(),
                 tokens.get(name).start(),
@@ -268,7 +272,7 @@ final class McfppScopeBinder {
             }
             drafts.add(new Draft(
                     McfppSymbolKind.VARIABLE,
-                    tokens.get(name).text(),
+                    tokens.get(name).name(),
                     innermostOwner(typeOwners, tokens.get(name).start()),
                     tokens.get(index).start(),
                     tokens.get(name).start(),
@@ -277,7 +281,7 @@ final class McfppScopeBinder {
                     tokens.get(name).end(),
                     scopeStart,
                     scopeEnd,
-                    tokens.get(name).text(),
+                    tokens.get(name).name(),
                     null
             ));
         }
@@ -294,34 +298,22 @@ final class McfppScopeBinder {
             int open = tokenAtOffset(tokens, enumDraft.bodyStart);
             Integer close = open < 0 ? null : matches.braces().get(open);
             if (open < 0 || close == null) continue;
-            int nesting = 0;
-            boolean expectMember = true;
-            for (int index = open + 1; index < close; index++) {
-                IElementType type = tokens.get(index).type();
-                if (type == McfppTokenTypes.LEFT_BRACE || type == McfppTokenTypes.LEFT_PARENTHESIS ||
-                        type == McfppTokenTypes.LEFT_BRACKET) nesting++;
-                if (type == McfppTokenTypes.RIGHT_BRACE || type == McfppTokenTypes.RIGHT_PARENTHESIS ||
-                        type == McfppTokenTypes.RIGHT_BRACKET) nesting--;
-                if (nesting == 0 && expectMember && type == McfppTokenTypes.IDENTIFIER) {
-                    Token token = tokens.get(index);
-                    drafts.add(new Draft(
-                            McfppSymbolKind.ENUM_MEMBER,
-                            token.text(),
-                            enumDraft.name,
-                            token.start(),
-                            token.start(),
-                            token.end(),
-                            -1,
-                            token.end(),
-                            enumDraft.declarationStart,
-                            enumDraft.endOffset,
-                            token.text(),
-                            null
-                    ));
-                    expectMember = false;
-                } else if (nesting == 0 && type == McfppTokenTypes.COMMA) {
-                    expectMember = true;
-                }
+            int base = tokens.get(open).start();
+            String body = source.substring(base, tokens.get(close).end());
+            var lexer = new mcfppLexer(CharStreams.fromString(body));
+            lexer.removeErrorListeners();
+            var parser = new mcfppParser(new CommonTokenStream(lexer));
+            parser.removeErrorListeners();
+            for (var member : parser.enumBody().enumMember()) {
+                if (member.Identifier() == null || member.stop == null) continue;
+                var name = member.Identifier().getSymbol();
+                if (name.getStartIndex() < 0) continue;
+                int start = base + body.offsetByCodePoints(0, name.getStartIndex());
+                int nameEnd = base + body.offsetByCodePoints(0, name.getStopIndex() + 1);
+                int end = base + body.offsetByCodePoints(0, member.stop.getStopIndex() + 1);
+                drafts.add(new Draft(McfppSymbolKind.ENUM_MEMBER, McfppNames.canonical(name.getText()), enumDraft.name,
+                        start, start, nameEnd, -1, end, enumDraft.declarationStart, enumDraft.endOffset,
+                        signature(source, start, end), null));
             }
         }
     }

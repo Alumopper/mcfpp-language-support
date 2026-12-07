@@ -1,6 +1,10 @@
 package top.mcfpp.lsp
 
 import org.eclipse.lsp4j.DidChangeTextDocumentParams
+import org.eclipse.lsp4j.CompletionItem
+import org.eclipse.lsp4j.CompletionList
+import org.eclipse.lsp4j.CompletionParams
+import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.eclipse.lsp4j.DidCloseTextDocumentParams
 import org.eclipse.lsp4j.DidOpenTextDocumentParams
 import org.eclipse.lsp4j.DidSaveTextDocumentParams
@@ -20,12 +24,15 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
     private class OpenDocument(val text: String, val version: Int) {
+        val normalizedText = text.replace("\r\n", "\n")
         var targetVersion: String? = null
         var parsed: CompletableFuture<MCFPPDocumentAnalysis>? = null
+        var completionScope: CompletableFuture<MCFPPDocumentAnalysis?>? = null
     }
 
     private val documents = ConcurrentHashMap<String, OpenDocument>()
@@ -41,9 +48,9 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
 
     private val dependentDiagnosticsLock = Any()
 
-    private val analysisExecutor = Executors.newSingleThreadScheduledExecutor { task ->
+    private val analysisExecutor = ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "mcfpp-analysis").apply { isDaemon = true }
-    }
+    }.apply { removeOnCancelPolicy = true }
 
     private val projectIndexExecutor = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "mcfpp-project-index").apply { isDaemon = true }
@@ -53,9 +60,18 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
         Thread(task, "mcfpp-editor").apply { isDaemon = true }
     }
 
+    private val parserExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "mcfpp-parser").apply { isDaemon = true }
+    }
+
+    private val highlightingExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "mcfpp-highlighting").apply { isDaemon = true }
+    }
+
     private val pendingDocumentAnalyses = ConcurrentHashMap<String, ScheduledFuture<*>>()
 
     private var pendingProjectRefresh: ScheduledFuture<*>? = null
+    private var projectRefreshGeneration = 0L
 
     private var pendingDependentDiagnosticsRefresh: ScheduledFuture<*>? = null
 
@@ -65,12 +81,32 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
     @Volatile
     private var workspaceIndexReady = true
 
+    private var indexedCompiler: MCFPPCompilerArchive? = null
+
+    init {
+        if (MCFPPCompilerArchive.configured()) {
+            projectIndexExecutor.scheduleWithFixedDelay({
+                if (MCFPPValueMembers.refresh() != indexedCompiler) {
+                    scheduleProjectIndexRefresh(0)
+                }
+            }, 1, 1, TimeUnit.SECONDS)
+        }
+    }
+
     fun didOpen(params: DidOpenTextDocumentParams) {
         val document = params.textDocument
-        synchronized(documents) {
-            val snapshot = OpenDocument(document.text, document.version)
-            documents[document.uri] = snapshot
-            scheduleDocumentAnalysis(document.uri, snapshot, 0)
+        synchronized(projectRefreshLock) {
+            val needsProjectRefresh = document.uri.startsWith("file:/") && !projectIndex.hasUsableWorkspaceRoots &&
+                projectIndex.sourceProject(document.uri) == null
+            synchronized(documents) {
+                val snapshot = OpenDocument(document.text, document.version)
+                documents[document.uri] = snapshot
+                if (!needsProjectRefresh) scheduleDocumentAnalysis(document.uri, snapshot, 0)
+            }
+            if (needsProjectRefresh) {
+                workspaceIndexReady = false
+                scheduleProjectIndexRefresh(0)
+            }
         }
     }
 
@@ -171,9 +207,14 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
         analysisExecutor.shutdownNow()
         projectIndexExecutor.shutdownNow()
         editorExecutor.shutdownNow()
+        parserExecutor.shutdownNow()
+        highlightingExecutor.shutdownNow()
     }
 
-    fun <T> withEditorAnalysis(uri: String, missing: T?, render: (MCFPPDocumentAnalysis) -> T?): CompletableFuture<T> {
+    fun <T> withEditorAnalysis(
+        uri: String, missing: T?, highlighting: Boolean = false,
+        render: (MCFPPDocumentAnalysis) -> T?
+    ): CompletableFuture<T> {
         val document = documents[uri] ?: return CompletableFuture.completedFuture(missing)
         val parsed = parseDocument(uri, document)
         return parsed.thenApplyAsync({ analysis ->
@@ -181,7 +222,34 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
             val result = render(analysis)
             requireCurrent(uri, document, analysis)
             result
+        }, if (highlighting) highlightingExecutor else editorExecutor)
+    }
+
+    fun completion(params: CompletionParams, handler: MCFPPCompletionHandler): CompletableFuture<Either<List<CompletionItem>, CompletionList>> {
+        val uri = params.textDocument.uri
+        val document = documents[uri] ?: return CompletableFuture.completedFuture(Either.forLeft(emptyList()))
+        val scope = completionScope(uri, document, params)
+        return scope.thenCompose { fragment ->
+            requireCurrent(uri, document)
+            if (fragment != null) CompletableFuture.completedFuture(fragment) else parseDocument(uri, document)
+        }.thenApplyAsync({ analysis ->
+            requireCurrent(uri, document)
+            handler.completion(params, analysis).also { requireCurrent(uri, document) }
         }, editorExecutor)
+    }
+
+    private fun completionScope(uri: String, document: OpenDocument, params: CompletionParams): CompletableFuture<MCFPPDocumentAnalysis?> {
+        val previous = analyses[uri] ?: return CompletableFuture.completedFuture(null)
+        if (previous.targetVersion != projectIndex.targetVersionForUri(uri)) return CompletableFuture.completedFuture(null)
+        val current = document.normalizedText
+        if (previous.text == current) return CompletableFuture.completedFuture(previous)
+        val edit = MCFPPFunctionEdit.find(previous, current, params.position) ?: return CompletableFuture.completedFuture(null)
+        return synchronized(documents) {
+            document.completionScope ?: CompletableFuture.supplyAsync({
+                requireCurrent(uri, document)
+                edit.analyze(previous, current) { requireCurrent(uri, document) }
+            }, editorExecutor).also { document.completionScope = it }
+        }
     }
 
     private fun requireCurrent(uri: String, document: OpenDocument, analysis: MCFPPDocumentAnalysis? = null) {
@@ -197,8 +265,8 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
             document.targetVersion = version
             CompletableFuture.supplyAsync({
                 requireCurrent(uri, document)
-                MCFPPDocumentIndex.analyze(uri, document.text, version)
-            }, editorExecutor).thenCompose { analysis ->
+                MCFPPDocumentIndex.analyze(uri, document.normalizedText, version) { requireCurrent(uri, document) }
+            }, parserExecutor).thenCompose { analysis ->
                 val surfaceChanged = synchronized(documents) {
                     requireCurrent(uri, document)
                     if (document.targetVersion != version) {
@@ -219,25 +287,29 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
 
     private fun scheduleDocumentAnalysis(uri: String, document: OpenDocument, delayMillis: Long) {
         val task = analysisExecutor.schedule({
-            try {
-                if (documents[uri] !== document) return@schedule
-                if (!workspaceIndexReady) return@schedule
-                val analysis = parseDocument(uri, document).join()
+            if (documents[uri] !== document || !workspaceIndexReady) return@schedule
+            parseDocument(uri, document).thenAcceptAsync({ analysis ->
                 publishDiagnostics(uri, document, analysis)
-            } catch (error: Throwable) {
+            }, analysisExecutor).exceptionally { error ->
                 val cause = (error as? CompletionException)?.cause ?: error
                 if (cause !is ResponseErrorException || cause.responseError.code != ResponseErrorCode.ContentModified.value) {
                     reportBackgroundFailure("analyzing $uri", cause as? Exception ?: RuntimeException(cause))
                 }
+                null
             }
         }, delayMillis, TimeUnit.MILLISECONDS)
         pendingDocumentAnalyses.put(uri, task)?.cancel(false)
     }
 
     private fun publishDiagnostics(uri: String, document: OpenDocument, analysis: MCFPPDocumentAnalysis) {
-        if (documents[uri] !== document || analyses[uri] !== analysis) return
-        val diagnostics = diagnosticsAndTokens.collectDiagnostics(analysis)
-        if (documents[uri] === document && analyses[uri] === analysis) {
+        if (!workspaceIndexReady || documents[uri] !== document || analyses[uri] !== analysis) return
+        val diagnostics = try {
+            diagnosticsAndTokens.collectDiagnostics(analysis) { requireCurrent(uri, document, analysis) }
+        } catch (error: ResponseErrorException) {
+            if (error.responseError.code != ResponseErrorCode.ContentModified.value) throw error
+            return
+        }
+        if (workspaceIndexReady && documents[uri] === document && analyses[uri] === analysis) {
             server.getClientOrNull()?.publishDiagnostics(PublishDiagnosticsParams(uri, diagnostics, document.version))
         }
     }
@@ -250,7 +322,7 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
                     invalidateSemanticTokens()
                     documents.forEach { (uri, document) ->
                         val analysis = analyses[uri]
-                        if (uri != changedUri && analysis != null && analysis.text == document.text) {
+                        if (uri != changedUri && analysis != null && analysis.text == document.normalizedText) {
                             publishDiagnostics(uri, document, analysis)
                         }
                     }
@@ -277,11 +349,19 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
                         symbol.containerName.orEmpty(),
                         symbol.receiverType.orEmpty(),
                         symbol.typeName.orEmpty(),
+                        symbol.enumDataType.orEmpty(),
+                        symbol.typePredicate.toString(),
+                        symbol.predicateComparison.toString(),
                         symbol.accessModifier.name,
                         symbol.isMacro.toString(),
                         symbol.isNative.toString(),
+                        symbol.isAddressable.toString(),
+                        symbol.isFinal.toString(),
+                        symbol.isReadOnly.toString(),
+                        symbol.initializer.takeIf { symbol.kind == org.eclipse.lsp4j.SymbolKind.Field && symbol.typeName == null }.orEmpty(),
                         symbol.superTypes.joinToString(","),
                         parameterSignatureKey(symbol),
+                        symbol.contextParameters.joinToString(",") { "${it.name}:${it.typeName}" },
                         symbol.parameters.joinToString(",") { it.resourceKind.orEmpty() }
                     ).joinToString("|")
                 }
@@ -297,8 +377,21 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
     private fun scheduleProjectIndexRefresh(delayMillis: Long) {
         synchronized(projectRefreshLock) {
             pendingProjectRefresh?.cancel(false)
+            val generation = ++projectRefreshGeneration
             pendingProjectRefresh = projectIndexExecutor.schedule({
                 try {
+                    val compiler = MCFPPValueMembers.refresh()
+                    if (compiler != indexedCompiler) {
+                        workspaceIndexReady = false
+                        indexedCompiler = compiler
+                        MCFPPEntitySchemaSources.invalidate()
+                        runCatching { top.mcfpp.language.AnnotationCatalog.reloadBuiltins() }
+                            .onFailure { reportBackgroundFailure("reloading compiler annotations", Exception(it)) }
+                        synchronized(documents) {
+                            documents.replaceAll { _, document -> OpenDocument(document.text, document.version) }
+                            analyses.clear()
+                        }
+                    }
                     projectIndex.refresh(documents.mapValues { it.value.text })
                     val openDocuments = synchronized(documents) {
                         workspace.invalidateWorkspaceSymbolCache()
@@ -313,11 +406,15 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
                 } catch (error: Exception) {
                     reportBackgroundFailure("refreshing the project index", error)
                 } finally {
-                    workspaceIndexReady = true
-                    synchronized(documents) {
-                        documents.forEach { (uri, document) -> scheduleDocumentAnalysis(uri, document, 0) }
+                    synchronized(projectRefreshLock) {
+                        if (projectRefreshGeneration == generation) {
+                            workspaceIndexReady = true
+                            synchronized(documents) {
+                                documents.forEach { (uri, document) -> scheduleDocumentAnalysis(uri, document, 0) }
+                            }
+                            invalidateSemanticTokens()
+                        }
                     }
-                    invalidateSemanticTokens()
                 }
             }, delayMillis, TimeUnit.MILLISECONDS)
         }

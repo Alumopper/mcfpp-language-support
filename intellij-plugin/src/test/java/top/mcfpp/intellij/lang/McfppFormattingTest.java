@@ -128,6 +128,18 @@ public final class McfppFormattingTest extends LightPlatformCodeInsightFixture4T
     }
 
     @Test
+    public void testFormatsInheritanceAndQualifiedGenericArgumentsIndependently() {
+        PsiFile file = myFixture.configureByText(McfppFileType.INSTANCE, """
+                data Example<T: models: Shape>: library: Parent<models: Shape>{}
+                """);
+        WriteCommandAction.runWriteCommandAction(getProject(), () -> {
+            CodeStyleManager.getInstance(getProject()).reformat(file);
+        });
+        assertTrue(file.getText(), file.getText().startsWith(
+                "data Example<T: models:Shape>: library:Parent<models:Shape> {"));
+    }
+
+    @Test
     public void testFormatsForeachColonWithoutChangingNamespaceColons() {
         PsiFile file = myFixture.configureByText(McfppFileType.INSTANCE, """
                 import demo.models:Player

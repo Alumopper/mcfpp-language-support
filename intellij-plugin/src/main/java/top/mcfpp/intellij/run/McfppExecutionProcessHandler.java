@@ -126,9 +126,7 @@ final class McfppExecutionProcessHandler extends ProcessHandler implements Dispo
                 top.mcfpp.api.resources.VanillaPacks.Kind.DATAPACK,version)) {
             var args=java.util.List.of("run","--version",version,
                 "--pack",pack.path().toString(),"--load","--outputs-file",outputs.toString(),
-                "--command","data modify storage mcfpp:system stack_frame prepend value {}",
-                "--command","function "+function,
-                "--command","data remove storage mcfpp:system stack_frame[0]","--strict");
+                "--command","function "+function,"--strict");
             runtimeActive=true;
             var diagnostics=new StringBuilder();
             runtime.notifyTextAvailable("Running...\n",ProcessOutputTypes.SYSTEM);

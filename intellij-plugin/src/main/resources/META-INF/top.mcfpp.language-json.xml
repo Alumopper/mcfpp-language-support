@@ -1,5 +1,8 @@
 <idea-plugin>
     <extensions defaultExtensionNs="com.intellij">
+        <externalAnnotator language="JSON" implementationClass="top.mcfpp.intellij.shader.ShaderAnnotator"/>
+        <completion.contributor language="JSON" implementationClass="top.mcfpp.intellij.shader.ShaderCompletion" order="first"/>
+        <lang.documentationProvider language="JSON" implementationClass="top.mcfpp.intellij.shader.ShaderDocumentation" order="first"/>
         <fileTypeDetector implementation="top.mcfpp.intellij.datapack.MinecraftMetadataFileTypeDetector"/>
         <psi.referenceContributor language="JSON" implementation="top.mcfpp.intellij.datapack.PackResourceReferenceContributor"/>
         <completion.contributor language="JSON" implementationClass="top.mcfpp.intellij.datapack.PackResourceCompletion" order="first"/>

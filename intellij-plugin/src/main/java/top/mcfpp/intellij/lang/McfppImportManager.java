@@ -41,17 +41,18 @@ final class McfppImportManager {
 
     static String referenceText(McfppFile file, ImportCandidate candidate, int offset) {
         McfppFileModel model = McfppFileModels.get(file);
+        boolean conflict = conflicts(file, model, candidate, candidate.name(), offset);
         for (McfppImport imported : model.imports()) {
             if (!imported.namespace().equals(candidate.namespace())) continue;
             if (imported.importedName().equals(candidate.name()) && imported.alias() != null &&
-                    !conflicts(file, model, candidate, imported.alias(), offset)) return imported.alias();
-            if (imported.isWildcard() && imported.alias() != null &&
+                    !conflicts(file, model, candidate, imported.alias(), offset)) return McfppNames.spelling(imported.alias());
+            if (conflict && imported.isWildcard() && imported.alias() != null &&
                     model.visibleLocalSymbols(imported.alias(), offset).isEmpty()) {
-                return imported.alias() + ':' + candidate.name();
+                return McfppNames.spelling(imported.alias()) + ':' + McfppNames.spelling(candidate.name());
             }
         }
-        return !candidate.namespace().isEmpty() && conflicts(file, model, candidate, candidate.name(), offset)
-                ? candidate.qualifiedName() : candidate.name();
+        return !candidate.namespace().isEmpty() && conflict
+                ? candidate.qualifiedName() : McfppNames.spelling(candidate.name());
     }
 
     private static boolean conflicts(McfppFile file, McfppFileModel model, ImportCandidate candidate, String name, int offset) {
@@ -62,15 +63,16 @@ final class McfppImportManager {
             if (symbol.name().equals(name) && (!symbol.namespace().equals(candidate.namespace()) ||
                     !symbol.name().equals(candidate.name()) || symbol.owner() != null)) return true;
         }
-        if (!candidate.namespace().equals(model.namespace()) &&
-                !com.intellij.openapi.project.DumbService.isDumb(file.getProject())) {
+        if (!com.intellij.openapi.project.DumbService.isDumb(file.getProject())) {
             for (PsiElement target : McfppSymbolResolver.findProjectSymbols(file.getProject(), name, true)) {
                 McfppSymbol symbol = McfppFileModels.get(target.getContainingFile()).declarationAt(target.getTextOffset());
-                if (symbol != null && symbol.isTopLevel() && symbol.namespace().equals(model.namespace())) return true;
+                if (symbol == null || !symbol.isTopLevel() || symbol.namespace().equals(candidate.namespace())) continue;
+                if (symbol.namespace().equals(model.namespace()) || McfppStandardLibrary.isImplicitNamespace(symbol.namespace()) ||
+                        model.importExposes(symbol.namespace(), symbol.name(), name)) return true;
             }
         }
         for (McfppImport imported : model.imports()) {
-            if (imported.exposes(name) && (!imported.namespace().equals(candidate.namespace()) ||
+            if (!imported.isWildcard() && imported.exposes(name) && (!imported.namespace().equals(candidate.namespace()) ||
                     !imported.originalName(name).equals(candidate.name()))) return true;
         }
         return false;
@@ -80,18 +82,32 @@ final class McfppImportManager {
         String source = document.getText();
         // Only unconditional header imports make a new global import redundant.
         int offset = McfppImportLayout.insertionOffset(source);
-        for (McfppImportLayout.Entry entry : McfppImportLayout.entries(source)) {
+        var entries = McfppImportLayout.entries(source).stream().filter(entry -> entry.end() <= offset).toList();
+        for (McfppImportLayout.Entry entry : entries) {
             McfppImport value = entry.value();
-            if (entry.end() <= offset && value.namespace().equals(namespace) && value.alias() == null &&
+            if (value.namespace().equals(namespace) && value.alias() == null &&
                     (value.importedName().equals(name) || value.isWildcard())) return -1;
         }
+        int insertion = offset;
+        int following = offset;
+        String target = new ImportCandidate(namespace, name).qualifiedName();
+        for (McfppImportLayout.Entry entry : entries.reversed()) {
+            int start = source.lastIndexOf('\n', entry.start() - 1) + 1;
+            int priorStart = source.lastIndexOf('\n', start - 2) + 1;
+            String prior = source.substring(priorStart, start).strip();
+            if (!source.substring(start, entry.start()).isBlank() || !source.substring(entry.end(), following).isBlank() ||
+                    prior.startsWith("//") || prior.endsWith("*/")) break;
+            var value = entry.value();
+            if ((value.namespace() + ':' + value.importedName()).compareTo(target) > 0) insertion = start;
+            following = start;
+        }
         String newline = source.contains("\r\n") ? "\r\n" : "\n";
-        String prefix = offset > 0 && source.charAt(offset - 1) != '\n' ? newline : "";
-        document.insertString(offset, prefix + "import " + namespace + ':' + name + newline);
-        return offset;
+        String prefix = insertion > 0 && source.charAt(insertion - 1) != '\n' ? newline : "";
+        document.insertString(insertion, prefix + "import " + target + newline);
+        return insertion;
     }
 
     record ImportCandidate(String namespace, String name) {
-        String qualifiedName() { return namespace + ':' + name; }
+        String qualifiedName() { return namespace + ':' + McfppNames.spelling(name); }
     }
 }

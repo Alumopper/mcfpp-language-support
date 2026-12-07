@@ -1,5 +1,7 @@
 package top.mcfpp.lsp
 
+import top.mcfpp.syntax.IdentifierSyntax
+
 import org.eclipse.lsp4j.CompletionItemKind
 import org.eclipse.lsp4j.Diagnostic
 import org.eclipse.lsp4j.DiagnosticSeverity
@@ -139,9 +141,18 @@ data class MCFPPSymbol(
     val initializerStart: Position? = null,
     val isRuntimeValue: Boolean = false,
     val requiresConstantReceiver: Boolean = false,
+    val compoundNbtOperands: Boolean = false,
+    val validateInlineCallbacks: Boolean = false,
+    val callbackRequiresValue: Boolean = false,
     val inferTypesFromArguments: Map<String, Int> = emptyMap(),
     val nativeImplementation: Location? = null,
     val typeParameters: List<String> = emptyList(),
+    val isAddressable: Boolean = true,
+    val enumDataType: String? = null,
+    val typePredicate: MCFPPTypePredicate? = null,
+    val predicateComparison: MCFPPPredicateComparison? = null,
+    val isFinal: Boolean = false,
+    val hasProvisionalCallbackType: Boolean = false,
 ) {
     val selectionRange: Range = range
 
@@ -189,40 +200,30 @@ data class MCFPPDocumentAnalysis(
     val targetVersion: String = VersionPreprocessor.DEFAULT_VERSION,
     val versionDirectives: List<Range> = emptyList(),
     val compilationUnit: mcfppParser.CompilationUnitContext? = null,
-    val commandText: Map<Int, List<Range>> = emptyMap()
+    val commandText: Map<Int, List<Range>> = emptyMap(),
+    val isCompletionFragment: Boolean = false,
+    val completionHeader: mcfppParser.CompilationUnitContext? = null,
+    internal val physicalFile: java.nio.file.Path? = runCatching {
+        val path = java.nio.file.Path.of(java.net.URI.create(uri)).normalize()
+        runCatching { path.toRealPath() }.getOrDefault(path)
+    }.getOrNull(),
 ) {
     private val lines: List<String> = text.split("\n")
     private val scopesById: Map<String, MCFPPScopeRegion> = scopeRegions.associateBy { it.id }
+    internal val lambdasWithInferredParameters by lazy { collectUntypedLambdas(compilationUnit) }
+    internal val callbackArgumentSites by lazy { indexCallbackArguments(this) }
+    internal val parametersByScope by lazy { symbols.filter { it.isParameter }.groupBy { it.enclosingFunctionScopeId } }
+
+    internal fun scopeById(id: String?): MCFPPScopeRegion? = scopesById[id]
 
     fun withoutParseTree(): MCFPPDocumentAnalysis =
-        if (compilationUnit == null) this else copy(compilationUnit = null)
+        if (compilationUnit == null && completionHeader == null) this else copy(compilationUnit = null, completionHeader = null)
 
     fun line(line: Int): String = lines.getOrElse(line) { "" }
 
     fun wordAt(position: Position): String? {
-        val line = line(position.line)
-        if (line.isEmpty()) {
-            return null
-        }
-
-        val index = position.character.coerceIn(0, line.length)
-        val candidateIndex = when {
-            index < line.length && isWordChar(line[index]) -> index
-            index > 0 && isWordChar(line[index - 1]) -> index - 1
-            else -> return null
-        }
-
-        var start = candidateIndex
-        while (start > 0 && isWordChar(line[start - 1])) {
-            start--
-        }
-
-        var end = candidateIndex
-        while (end < line.length && isWordChar(line[end])) {
-            end++
-        }
-
-        return line.substring(start, end)
+        val range = wordRange(position) ?: return null
+        return IdentifierSyntax.canonicalName(line(position.line).substring(range.start.character, range.end.character))
     }
 
     fun wordRange(position: Position): Range? {
@@ -232,6 +233,7 @@ data class MCFPPDocumentAnalysis(
         }
 
         val index = position.character.coerceIn(0, line.length)
+        escapedIdentifierRange(line, index)?.let { return Range(Position(position.line, it.first), Position(position.line, it.last + 1)) }
         val candidateIndex = when {
             index < line.length && isWordChar(line[index]) -> index
             index > 0 && isWordChar(line[index - 1]) -> index - 1
@@ -252,10 +254,12 @@ data class MCFPPDocumentAnalysis(
     }
 
     fun receiverBefore(position: Position): String? {
-        var separator = MCFPPTextChanges.positionToOffset(text, position) - 1
-        while (separator >= 0 && text[separator].isWhitespace()) separator--
+        val escaped = escapedIdentifierRange(line(position.line), position.character)
+        val edge = escaped?.let { Position(position.line, it.first) } ?: position
+        var separator = MCFPPTextChanges.positionToOffset(text, edge) - 1
+        while (separator >= 0 && text[separator].isWhitespace() && text[separator] != '\n') separator--
         while (separator >= 0 && isWordChar(text[separator])) separator--
-        while (separator >= 0 && text[separator].isWhitespace()) separator--
+        while (separator >= 0 && text[separator].isWhitespace() && text[separator] != '\n') separator--
         return top.mcfpp.language.MemberExpressions.receiverBefore(text, separator)
     }
 
@@ -329,7 +333,7 @@ object MCFPPDocumentIndex {
     val builtinTypes: List<String> = listOf(
         "int", "long", "byte", "short", "float", "double", "bool", "string", "text", "selector",
         "entity", "nbt", "any", "void", "list", "map", "dict", "Type", "ByteArray", "IntArray",
-        "LongArray", "vec2", "vec3", "vec4", "ScoreRef", "NBTRef", "UUID", "EntityRef"
+        "LongArray", "ScoreRef", "NBTRef", "NBTView", "UUID", "EntityRef"
     ) + top.mcfpp.language.EntityBuiltins.TYPES + top.mcfpp.language.ContextBuiltins.TYPES
 
     val builtinValues: List<String> = listOf("true", "false", "null", "this", "super")
@@ -340,20 +344,12 @@ object MCFPPDocumentIndex {
     fun referenceFactoryType(expression: String): String? {
         val trimmed = expression.trim()
         // Factory inference applies only to the complete call, not its member chain.
+        top.mcfpp.language.NbtBuiltins.referenceFactoryType(trimmed)?.let { return it }
         if (!top.mcfpp.language.MemberExpressions.endsAtCall(trimmed, trimmed.indexOf('('))) return null
-        top.mcfpp.language.EntityBuiltins.factoryType(expression)?.let { return it }
-        val head = expression.trim().substringBefore('(').trim()
-        val name = head.substringBefore('<').substringAfterLast(':').trim()
-        return when {
-            name == "scoreRef" && '(' in expression -> "ScoreRef"
-            name in referenceFactories.drop(1) && head.endsWith('>') && '<' in head ->
-                "NBTRef<${head.substringAfter('<').dropLast(1)}>"
-            else -> null
-        }
+        return top.mcfpp.language.EntityBuiltins.factoryType(trimmed)
     }
 
     private val namespacePattern = Regex("^\\s*namespace\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)")
-    private val importPattern = Regex("^\\s*import\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*):([A-Za-z_][A-Za-z0-9_]*|\\*)(?:\\s+as\\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\\s+from\\s+([A-Za-z_][A-Za-z0-9_]*))?")
     private val typeAliasPattern = Regex("^\\s*typealias\\s+(.+?)\\s+as\\s+([A-Za-z_][A-Za-z0-9_]*)")
     private val dataPattern = Regex("^\\s*(?:(?:final|abstract)\\s+)?(?:object\\s+)?(?:data|entity)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b")
     private val enumPattern = Regex("^\\s*enum\\s+([A-Za-z_][A-Za-z0-9_]*)\\b")
@@ -366,9 +362,11 @@ object MCFPPDocumentIndex {
     private val entityFunctionPattern = Regex("^\\s*entity\\b")
     private val entityMemberPattern = Regex("^\\s*(?:(?:public|protected|private)\\s+)?entity\\b")
 
-    fun analyze(uri: String, text: String, targetVersion: String = VersionPreprocessor.DEFAULT_VERSION): MCFPPDocumentAnalysis {
+    fun analyze(
+        uri: String, text: String, targetVersion: String = VersionPreprocessor.DEFAULT_VERSION,
+        checkCurrent: (() -> Unit)? = null
+    ): MCFPPDocumentAnalysis {
         val symbols = mutableListOf<MCFPPSymbol>()
-        val imports = mutableListOf<MCFPPImport>()
         val variables = linkedMapOf<String, String?>()
         val typeMembers = linkedMapOf<String, MutableList<MCFPPSymbol>>()
         val topLevelSymbols = mutableListOf<MCFPPSymbol>()
@@ -412,22 +410,6 @@ object MCFPPDocumentIndex {
                 val symbol = createSymbol(uri, lineIndex, normalizedText, line, name, SymbolKind.Namespace, name, null, null, true, name)
                 symbols += symbol
                 topLevelSymbols += symbol
-            }
-
-            importPattern.find(line)?.let { match ->
-                val aliasGroup = match.groups[3]
-                imports += MCFPPImport(
-                    namespace = match.groupValues[1],
-                    importedName = match.groupValues[2],
-                    alias = match.groupValues.getOrNull(3)?.takeIf { it.isNotBlank() },
-                    source = match.groupValues.getOrNull(4)?.takeIf { it.isNotBlank() },
-                    aliasRange = aliasGroup?.let { group ->
-                        Range(
-                            Position(lineIndex, group.range.first),
-                            Position(lineIndex, group.range.last + 1)
-                        )
-                    }
-                )
             }
 
             typeAliasPattern.find(line)?.let { match ->
@@ -520,7 +502,7 @@ object MCFPPDocumentIndex {
             pendingContainer = updateContainerStack(line, containers, pendingContainer)
         }
 
-        val parserSemantic = MCFPPParserSemanticExtractor.extractNormalized(uri, normalizedText)
+        val parserSemantic = MCFPPParserSemanticExtractor.extractNormalized(uri, normalizedText, checkCurrent)
         val parserErrorsByLine = parserSemantic.diagnostics.mapTo(mutableSetOf()) { it.range.start.line }
         fun returnTypeFallback(symbol: MCFPPSymbol): MCFPPSymbol {
             if (symbol.kind !in setOf(SymbolKind.Function, SymbolKind.Method) || symbol.typeName != null ||
@@ -569,8 +551,8 @@ object MCFPPDocumentIndex {
         return MCFPPDocumentAnalysis(
             uri = uri,
             text = originalText,
-            namespaceName = namespaceName,
-            imports = imports,
+            namespaceName = parserSemantic.compilationUnit?.namespaceDeclaration()?.namespacePath()?.text ?: namespaceName,
+            imports = parsedImports(parserSemantic.compilationUnit),
             symbols = mergedSymbols,
             variables = mergedVariables,
             typeMembers = mergedTypeMembers,
@@ -589,6 +571,26 @@ object MCFPPDocumentIndex {
             commandText = parserSemantic.commandText
         )
     }
+
+    private fun parsedImports(unit: mcfppParser.CompilationUnitContext?): List<MCFPPImport> =
+        unit?.importDeclaration().orEmpty().mapNotNull { declaration ->
+            val item = declaration.importType() ?: return@mapNotNull null
+            val namespace = item.namespacePath()?.text ?: return@mapNotNull null
+            val name = if (item.MULT() != null) "*" else {
+                val first = item.Identifier() ?: item.MAP() ?: return@mapNotNull null
+                (listOf(first) + item.nestedClassName().mapNotNull { it.Identifier() })
+                    .joinToString(".") { IdentifierSyntax.canonicalName(it.text) }
+            }
+            val alias = declaration.Identifier(0)?.symbol?.takeIf { declaration.AS() != null && it.startIndex >= 0 }
+            val source = declaration.Identifier(if (declaration.AS() == null) 0 else 1)?.symbol
+                ?.takeIf { declaration.FROM() != null && it.startIndex >= 0 }?.text
+            val range = alias?.let {
+                val start = Position(it.line - 1, it.charPositionInLine)
+                Range(start, Position(start.line, start.character + it.text.length))
+            }
+            MCFPPImport(namespace, name, alias?.text?.let(IdentifierSyntax::canonicalName),
+                source?.let(IdentifierSyntax::canonicalName), range)
+        }
 
     private fun semanticDeclarationKey(symbol: MCFPPSymbol): String = listOf(
         symbol.name,
@@ -673,7 +675,8 @@ object MCFPPDocumentIndex {
     private fun extractReturnType(line: String): String? {
         val lexer = mcfppLexer(org.antlr.v4.runtime.CharStreams.fromString(line)).apply { removeErrorListeners() }
         val parser = mcfppParser(org.antlr.v4.runtime.CommonTokenStream(lexer)).apply { removeErrorListeners() }
-        return parser.functionDeclarationPart().functionReturnType()?.text
+        val function = parser.functionDeclarationPart()
+        return if (function.typePredicate() != null) "bool" else function.functionReturnType()?.text
     }
 
     private fun stripInlineComment(line: String): String {

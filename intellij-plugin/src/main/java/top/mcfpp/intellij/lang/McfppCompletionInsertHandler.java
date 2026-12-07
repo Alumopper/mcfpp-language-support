@@ -23,16 +23,20 @@ final class McfppCompletionInsertHandler implements InsertHandler<LookupElement>
     }
 
     static InsertHandler<LookupElement> entityMethod(String name) {
+        return nativeMethod(name.equals("checkType"));
+    }
+
+    static InsertHandler<LookupElement> nativeMethod(boolean generic) {
         return (context, item) -> {
             int tail = context.getTailOffset();
             CharSequence source = context.getDocument().getCharsSequence();
             int next = tail;
             while (next < source.length() && Character.isWhitespace(source.charAt(next))) next++;
-            if (next < source.length() && (source.charAt(next) == '(' || source.charAt(next) == '<')) {
+            if (next < source.length() && (source.charAt(next) == '(' || source.charAt(next) == '<' || source.charAt(next) == '{')) {
                 if (context.getCompletionChar() == '(' || context.getCompletionChar() == '<') context.setAddCompletionChar(false);
                 return;
             }
-            String suffix = name.equals("checkType") ? "<>()" : "()";
+            String suffix = generic ? "<>()" : "()";
             context.getDocument().insertString(tail, suffix);
             context.setTailOffset(tail + suffix.length());
             context.getEditor().getCaretModel().moveToOffset(tail + 1);
@@ -49,11 +53,19 @@ final class McfppCompletionInsertHandler implements InsertHandler<LookupElement>
             int line = context.getDocument().getLineNumber(tail);
             String prefix = source.substring(context.getDocument().getLineStartOffset(line), tail);
             String indent = prefix.substring(0, prefix.length() - prefix.stripLeading().length());
-            String start = operand ? "()" : "";
-            String suffix = start + " { ctx ->\n" + indent + "    \n" + indent + "}";
+            boolean firstPassenger = top.mcfpp.language.ContextBuiltins.FIRST_PASSENGER.equals(item.getLookupString());
+            String start = firstPassenger ? "({ slot -> false })" : operand ? "()" : "";
+            String parameter = firstPassenger ? "slot" : "ctx";
+            String suffix = start + " { " + parameter + " ->\n" + indent + "    \n" + indent + "}";
             context.getDocument().insertString(tail, suffix);
             context.setTailOffset(tail + suffix.length());
-            context.getEditor().getCaretModel().moveToOffset(operand ? tail + 1 : tail + suffix.indexOf('\n') + 1 + indent.length() + 4);
+            if (firstPassenger) {
+                int predicate = tail + start.indexOf("false");
+                context.getEditor().getCaretModel().moveToOffset(predicate + "false".length());
+                context.getEditor().getSelectionModel().setSelection(predicate, predicate + "false".length());
+            } else {
+                context.getEditor().getCaretModel().moveToOffset(operand ? tail + 1 : tail + suffix.indexOf('\n') + 1 + indent.length() + 4);
+            }
             if (context.getCompletionChar() == '(' || context.getCompletionChar() == '{') context.setAddCompletionChar(false);
         };
     }
@@ -69,10 +81,10 @@ final class McfppCompletionInsertHandler implements InsertHandler<LookupElement>
             context.setTailOffset(context.getStartOffset() + reference.length());
             context.getEditor().getCaretModel().moveToOffset(context.getTailOffset());
             McfppFileModel model = McfppFileModels.get(file);
-            if (!reference.contains(":") && !symbol.namespace().isEmpty() &&
+            if (McfppTypes.lastTokenOffset(reference, McfppTokenTypes.COLON) < 0 && !symbol.namespace().isEmpty() &&
                     !symbol.namespace().equals(model.namespace()) &&
                     !McfppStandardLibrary.isImplicitNamespace(symbol.namespace()) &&
-                    !model.importExposes(symbol.namespace(), symbol.name(), reference)) {
+                    !model.importExposes(symbol.namespace(), symbol.name(), McfppNames.canonical(reference))) {
                 // A marker keeps the tail correct when a header insertion shifts the selected reference.
                 RangeMarker tail = context.getDocument().createRangeMarker(context.getTailOffset(), context.getTailOffset());
                 tail.setGreedyToRight(true);
@@ -84,7 +96,7 @@ final class McfppCompletionInsertHandler implements InsertHandler<LookupElement>
                 }
             }
         }
-        if (symbol.kind() == McfppSymbolKind.FUNCTION) insertParentheses(context);
+        if (symbol.kind() == McfppSymbolKind.FUNCTION || symbol.kind() == McfppSymbolKind.CONSTRUCTOR) insertParentheses(context);
         context.commitDocument();
     }
 
@@ -93,8 +105,8 @@ final class McfppCompletionInsertHandler implements InsertHandler<LookupElement>
         CharSequence source = context.getDocument().getCharsSequence();
         int next = tail;
         while (next < source.length() && Character.isWhitespace(source.charAt(next))) next++;
-        if (next < source.length() && source.charAt(next) == '(') {
-            if (context.getCompletionChar() == '(') context.setAddCompletionChar(false);
+        if (next < source.length() && (source.charAt(next) == '(' || source.charAt(next) == '<' || source.charAt(next) == '{')) {
+            if (context.getCompletionChar() == '(' || context.getCompletionChar() == '<') context.setAddCompletionChar(false);
             return;
         }
         context.getDocument().insertString(tail, "()");

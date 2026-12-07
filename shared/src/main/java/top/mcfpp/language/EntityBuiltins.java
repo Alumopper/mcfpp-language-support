@@ -35,6 +35,8 @@ public final class EntityBuiltins {
         spruce_boat spruce_chest_boat
         """;
     private static final Set<String> DISPLAYS = Set.of("ItemDisplay", "BlockDisplay", "TextDisplay");
+    private static final Pattern ENTITY_REFERENCE = Pattern.compile(
+        "^(?:[\\w.]+:)?EntityRef\\s*<\\s*(?:[\\w.]+:)?([`][^`\\r\\n]+[`]|[\\p{L}\\p{N}_.]+)\\s*>$");
     public static final List<String> TYPES;
     private static final Map<String, List<Member>> MEMBERS = new LinkedHashMap<>();
     public record Member(String name, String type, String writeType, boolean function, String signature, String documentation) {}
@@ -48,6 +50,7 @@ public final class EntityBuiltins {
         }
         TYPES = List.copyOf(types);
         MEMBERS.put("entity", List.of(
+            NbtBuiltins.datMember("NBTView<mcfpp.minecraft.entity:EntityData>"),
             new Member("exists", "bool", null, true, "func exists(): bool", "Queries whether the target currently exists."),
             new Member("checkType", "bool", null, true, "func checkType<T>(): bool", "Checks the actual entity kind. Missing or mismatched targets return false; DisplayEntity accepts all three display kinds.")));
         MEMBERS.put("DisplayEntity", List.of(
@@ -83,12 +86,24 @@ public final class EntityBuiltins {
     }
     public static String simple(String type) { return type == null ? "" : type.substring(type.lastIndexOf(':') + 1).strip(); }
     public static boolean isEntity(String type) { return "entity".equals(simple(type)) || TYPES.contains(simple(type)); }
+    public static String nbtSchema(String type, java.util.function.Predicate<String> hasSchema) {
+        String prefix = "mcfpp.minecraft.entity:";
+        String kind = simple(type);
+        if (type != null && type.startsWith("minecraft:")) {
+            StringBuilder name = new StringBuilder();
+            for (String part : kind.split("_")) {
+                if (!part.isEmpty()) name.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+            }
+            kind = name.toString();
+        }
+        String specific = prefix + kind + "Data";
+        return TYPES.contains(kind) && hasSchema.test(specific) ? specific : prefix + "EntityData";
+    }
     /** The template name of an {@code EntityRef<T>} type, or null for other types. */
     public static String entityRefTemplate(String type) {
         if (type == null) return null;
-        var matcher = java.util.regex.Pattern.compile(
-            "^(?:[\\w.]*:)?EntityRef\\s*<\\s*([\\w.]+)\\s*>$").matcher(type.strip());
-        return matcher.find() ? matcher.group(1).substring(matcher.group(1).lastIndexOf(':') + 1) : null;
+        var matcher = ENTITY_REFERENCE.matcher(type.strip());
+        return matcher.matches() ? top.mcfpp.syntax.IdentifierSyntax.canonicalName(matcher.group(1)) : null;
     }
     public static boolean isEntityRef(String type) {
         if (entityRefTemplate(type) != null) return true;
@@ -106,7 +121,10 @@ public final class EntityBuiltins {
         if (ContextBuiltins.isType(type)) return ContextBuiltins.owners(type);
         // A template reference keeps the entity interface; user entity members are
         // supplied by the editor's declaration model.
-        if (isEntityRef(type)) return List.of("entity");
+        if (isEntityRef(type)) {
+            type = entityRefTemplate(type);
+            if (type == null || !TYPES.contains(type)) return List.of("entity");
+        }
         List<String> result = new ArrayList<>();
         for (String current = simple(type); current != null; current = parent(current)) result.add(current);
         return result;
@@ -121,10 +139,14 @@ public final class EntityBuiltins {
         return members(type).stream().filter(it -> it.name().equals(name)).findFirst().orElse(null);
     }
     public static Map<String, List<Member>> declaredMembers() { return Collections.unmodifiableMap(MEMBERS); }
+    private static final Pattern TYPED_UUID_FACTORY = Pattern.compile("^(?:[\\w.]+:)?entityByUUID\\s*<\\s*([\\w.:]+)\\s*>\\s*\\(");
+    private static final Pattern FACTORY_CALL = Pattern.compile("^(?:[\\w.]+:)?([\\w]+)\\s*\\(");
+
     public static String factoryType(String expression) {
-        var typed = Pattern.compile("^(?:[\\w.]+:)?entityByUUID\\s*<\\s*([\\w.:]+)\\s*>\\s*\\(").matcher(expression.strip());
-        if (typed.find()) return simple(typed.group(1));
-        var call = Pattern.compile("^(?:[\\w.]+:)?([\\w]+)\\s*\\(").matcher(expression.strip());
+        String source = expression.strip();
+        var typed = TYPED_UUID_FACTORY.matcher(source);
+        if (typed.find()) return "EntityRef<" + typed.group(1) + ">";
+        var call = FACTORY_CALL.matcher(source);
         if (!call.find()) return null;
         return switch (call.group(1)) {
             case "entityByUUID", "entityByName" -> "entity";

@@ -8,6 +8,7 @@ import top.mcfpp.api.resources.PackResources;
 import top.mcfpp.api.resources.VanillaResources;
 import top.mcfpp.intellij.lang.*;
 import top.mcfpp.language.ProjectConfiguration;
+import top.mcfpp.language.AnnotationCatalog;
 import top.mcfpp.language.VersionPreprocessor;
 import java.nio.file.Path;
 import java.util.*;
@@ -28,6 +29,12 @@ public final class PackResourceIndex {
     public final Set<String> namespaces = new HashSet<>();
     public final Set<PackResources.Key> generatedFunctions = new HashSet<>();
     private PackResourceIndex(ProjectConfiguration config, PsiFile file) { configuration = config; configFile = file; namespaces.add(config.namespace()); }
+
+    public static List<String> annotationKinds(PsiFile file) {
+        var index = forFile(file);
+        var project = index == null ? List.<String>of() : index.definitions.keySet().stream().map(PackResources.Key::kind).toList();
+        return AnnotationCatalog.resourceKinds(vanilla(index).kinds(), project);
+    }
 
     public static PackResourceIndex forFile(PsiFile file) {
         if (file == null || file.getVirtualFile() == null) return null;

@@ -21,6 +21,7 @@ public final class McfppColorSettingsPage implements ColorSettingsPage {
             descriptor("Identifiers//Function call", McfppSyntaxHighlighter.FUNCTION_CALL),
             descriptor("Identifiers//Macro function", McfppSyntaxHighlighter.MACRO_FUNCTION),
             descriptor("Identifiers//MNI function", McfppSyntaxHighlighter.MNI_FUNCTION),
+            descriptor("Identifiers//Smart cast", McfppSyntaxHighlighter.SMART_CAST),
             descriptor("Identifiers//Type", McfppSyntaxHighlighter.TYPE_NAME),
             descriptor("Identifiers//Variable", McfppSyntaxHighlighter.VARIABLE),
             descriptor("Identifiers//Parameter", McfppSyntaxHighlighter.PARAMETER),

@@ -13,7 +13,7 @@ import top.mcfpp.intellij.lang.McfppAddImportIntention;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Filter by stable diagnostic code only, and only where the enabled native inspection can take over. */
+/** Adds IntelliJ intentions to diagnostics supplied by the language server. */
 public final class McfppLspDiagnosticsSupport extends LspDiagnosticsSupport {
     @Override public void createAnnotation(@NotNull AnnotationHolder holder, @NotNull Diagnostic diagnostic,
                                           @NotNull TextRange range, @NotNull List<? extends IntentionAction> fixes) {
@@ -22,8 +22,6 @@ public final class McfppLspDiagnosticsSupport extends LspDiagnosticsSupport {
                 McfppUnresolvedReferenceInspection.DIAGNOSTIC_CODE.equals(code.getLeft())) {
             var file = holder.getCurrentAnnotationSession().getFile();
             var element = file.findElementAt(range.getStartOffset());
-            if (element != null && element.getTextRange().equals(range) &&
-                    McfppUnresolvedReferenceInspection.ownsDiagnostic(element)) return;
             if (element != null && element.getTextRange().equals(range)) {
                 var combined = new ArrayList<IntentionAction>(fixes);
                 for (var action : List.<com.intellij.codeInsight.intention.PsiElementBaseIntentionAction>of(

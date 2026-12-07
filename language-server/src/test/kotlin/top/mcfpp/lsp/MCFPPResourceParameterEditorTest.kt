@@ -3,7 +3,9 @@ package top.mcfpp.lsp
 import org.eclipse.lsp4j.CompletionParams
 import org.eclipse.lsp4j.DefinitionParams
 import org.eclipse.lsp4j.DiagnosticSeverity
+import org.eclipse.lsp4j.HoverParams
 import org.eclipse.lsp4j.Position
+import org.eclipse.lsp4j.SignatureHelpParams
 import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -15,10 +17,44 @@ import kotlin.io.path.deleteExisting
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class MCFPPResourceParameterEditorTest {
     @TempDir lateinit var root: Path
+
+    @Test fun `resource annotation completes and displays its signature while the declaration is incomplete`() {
+        val uri = root.resolve("main.mcfpp").toUri().toString()
+        val document = TextDocumentIdentifier(uri)
+        val workspace = MCFPPWorkspaceView(MCFPPProjectIndex()) { emptyMap() }
+        val completion = MCFPPCompletionHandler(workspace)
+        val hints = MCFPPHoverAndSignatureHandler(workspace)
+        fun analyze(source: String): Pair<MCFPPDocumentAnalysis, Position> {
+            val text = source.removePrefix("|").replace("|", "")
+            return MCFPPDocumentIndex.analyze(uri, text, "26.3") to offsetToPosition(text, source.indexOf('|'))
+        }
+        fun completions(source: String) = analyze(source).let { (analysis, position) ->
+            completion.completion(CompletionParams(document, position), analysis).left
+        }
+
+        val name = completions("func use(first: list<list<int>>,\n    @|id: string) {}").single()
+        assertEquals("@Resource", name.label)
+        assertEquals("@Resource(\"\${1}\") \$0", name.textEdit.left.newText)
+        assertEquals(name.textEdit.left.range.start, name.textEdit.left.range.end.let { Position(it.line, it.character - 1) })
+        assertEquals("@Resource", completions("func use(@Re|source(\"effect\") id: string) {}").single().textEdit.left.newText)
+        assertTrue(completions("func use(@Resource(\"ef|").any { it.label == "effect" && it.textEdit.left.newText == "effect" })
+        assertTrue(completions("func use(@Resource(|").any { it.label == "effect" && it.textEdit.left.newText == "\"effect\"" })
+        assertTrue(completions("func use() { check(@|) }").none { it.label == "@Resource" })
+        assertTrue(completions("func use(x: string = \"@|\") {}").none { it.label == "@Resource" })
+        assertTrue(completions("func use<@|>() {}").none { it.label == "@Resource" })
+
+        val (unfinished, argument) = analyze("func use(@Resource(|")
+        val signature = assertNotNull(hints.signatureHelp(SignatureHelpParams(document, argument), unfinished)).signatures.single()
+        assertEquals("@Resource(kind: string)", signature.label)
+        assertEquals("kind: string", signature.parameters.single().label.left)
+        val (complete, annotation) = analyze("func use(@Res|ource(\"effect\") id: string) {}")
+        assertTrue(assertNotNull(hints.hover(HoverParams(document, annotation), complete)).contents.right.value.contains(signature.label))
+    }
 
     @Test fun `annotated calls complete warn and navigate in the selected pack and registry`() {
         root.resolve("mcfpp.toml").writeText("""

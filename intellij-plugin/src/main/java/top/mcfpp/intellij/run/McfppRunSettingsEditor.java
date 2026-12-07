@@ -30,11 +30,11 @@ public final class McfppRunSettingsEditor extends SettingsEditor<McfppRunConfigu
         destination.addBrowseFolderListener(project,FileChooserDescriptorFactory.createSingleFolderDescriptor());
         task.addActionListener(e -> updateDeploymentControls());
         deploy.addActionListener(e -> updateDeploymentControls());
-        panel.add(new JLabel("Debug function (namespace:function)")); panel.add(debugFunction);
+        panel.add(new JLabel("Debug @Run function (namespace:function)")); panel.add(debugFunction);
         panel.add(stopOnEntry); panel.add(new JLabel(""));
         panel.add(render); panel.add(new JLabel("Build / single MCFPP test"));
-        panel.add(new JLabel("Render function (namespace:function; Build only)")); panel.add(renderFunction);
-        panel.add(new JLabel("Run function (blank for main)")); panel.add(runFunction);
+        panel.add(new JLabel("Render @Run function (namespace:function; Build only)")); panel.add(renderFunction);
+        panel.add(new JLabel("@Run function (namespace:function)")); panel.add(runFunction);
         render.addActionListener(e -> updateDeploymentControls());
         panel.add(new JLabel("Environment (NAME=value per line)")); panel.add(new JScrollPane(env)); panel.add(offline); panel.add(locked);
         updateDeploymentControls();

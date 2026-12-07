@@ -59,7 +59,7 @@ class McfppSyntaxMigrationTest {
         McfppFileModel model = McfppFileModel.parse(source);
         assertEquals("type", McfppTypes.declaredType(model.symbols().stream().filter(symbol -> symbol.name().equals("T")).findFirst().orElseThrow()));
         assertEquals("int", McfppTypes.declaredType(model.symbols().stream().filter(symbol -> symbol.name().equals("N")).findFirst().orElseThrow()));
-        assertEquals("Counter", McfppTypes.declaredType(model.symbols().stream().filter(symbol -> symbol.name().equals("input")).findFirst().orElseThrow()));
+        assertEquals("models:Counter", McfppTypes.declaredType(model.symbols().stream().filter(symbol -> symbol.name().equals("input")).findFirst().orElseThrow()));
     }
 
     @Test void retainsAliasesViewsImportsAndAnonymousValueParameters() {

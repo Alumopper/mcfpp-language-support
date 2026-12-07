@@ -50,6 +50,13 @@ public final class MemberExpressions {
     public static String tryReadReceiver(String source, int brace) {
         int end = brace;
         while (end > 0 && Character.isWhitespace(source.charAt(end - 1))) end--;
+        if (end > 0 && source.charAt(end - 1) == ')') {
+            int open = end - 2;
+            while (open >= 0 && Character.isWhitespace(source.charAt(open))) open--;
+            if (open < 0 || source.charAt(open) != '(') return null;
+            end = open;
+            while (end > 0 && Character.isWhitespace(source.charAt(end - 1))) end--;
+        }
         int start = end - "tryRead".length();
         if (start < 0 || !source.startsWith("tryRead", start)) return null;
         while (start > 0 && Character.isWhitespace(source.charAt(start - 1))) start--;
@@ -88,6 +95,7 @@ public final class MemberExpressions {
                 while (right < end && Character.isWhitespace(source.charAt(right))) right++;
                 char before = left < 0 ? '\0' : source.charAt(left);
                 char after = right >= end ? '\0' : source.charAt(right);
+                if ((value == '\n' || value == '\r') && before == '.' && after != '.') break;
                 boolean trailingBlock = after == '{' && isTrailingBlockAttachment(source, left, right);
                 if (before != '.' && before != ':' && after != '.' && after != ':' && after != '(' && !trailingBlock) break;
             }

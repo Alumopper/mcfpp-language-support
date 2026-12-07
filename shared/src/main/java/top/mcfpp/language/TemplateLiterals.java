@@ -15,8 +15,10 @@ public final class TemplateLiterals {
         List<String> argumentTypes(int expressionStart);
         default List<String> returnTypes(int expressionStart) { return List.of(); }
         String valueType(String expression, int offset);
+        default String valueType(String expression, int offset, String expected) { return valueType(expression, offset); }
         default String assignmentType(String expression, int offset) { return valueType(expression, offset); }
         boolean isAssignable(String expected, String actual);
+        default String diagnosticType(String expected, String actual) { return actual; }
         default String constructionError(String type, int offset) { return null; }
     }
     public static final class Literal {
@@ -33,7 +35,7 @@ public final class TemplateLiterals {
         public char kind() { return kind; }
     }
     private static final Pattern ANNOTATION = Pattern.compile(
-            "(?s)\\b(?:var|const|external)\\s+[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*:\\s*([^=;]+)$");
+            "(?s)\\b(?:var|const|external)\\s+[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*:([^=;]+)$");
     private final String text;
     private final String code;
     private final Resolver resolver;
@@ -46,14 +48,14 @@ public final class TemplateLiterals {
         Deque<Literal> stack = new ArrayDeque<>();
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (c == '"' || c == '\'') {
+            if (c == '"' || c == '\'' || c == '`') {
                 char quote = c;
                 masked[i] = ' ';
                 while (++i < text.length()) {
                     char next = text.charAt(i);
                     masked[i] = ' ';
-                    if (next == '\\' && i + 1 < text.length()) masked[++i] = ' ';
-                    else if (next == quote) break;
+                    if (next == '\\' && quote != '`' && i + 1 < text.length()) masked[++i] = ' ';
+                    else if (next == quote || quote == '`' && (next == '\n' || next == '\r')) break;
                 }
                 continue;
             }
@@ -105,9 +107,11 @@ public final class TemplateLiterals {
         int operator = start;
         while (operator > 0 && Character.isWhitespace(code.charAt(operator - 1))) operator--;
         if (operator >= 2 && (code.startsWith("==", operator - 2) || code.startsWith("!=", operator - 2))) {
-            String left = MemberExpressions.expressionBefore(code, operator - 2);
+            String left = MemberExpressions.expressionBefore(text, operator - 2);
             if (left != null) {
-                String type = resolver.valueType(left, operator - 2);
+                int end = operator - 2;
+                while (end > 0 && Character.isWhitespace(code.charAt(end - 1))) end--;
+                String type = resolver.valueType(left, end - left.length());
                 if (type != null) return List.of(type);
             }
         }
@@ -142,9 +146,12 @@ public final class TemplateLiterals {
         // A completed statement before this literal is not its assignment context.
         if (assignment >= 0 && !prefix.substring(assignment + 1).isBlank()) assignment = -1;
         if (assignment >= 0 && (assignment == 0 || "=!<>".indexOf(prefix.charAt(assignment - 1)) < 0)) {
-            String left = prefix.substring(0, assignment).stripTrailing();
+            String left = prefix.substring(0, assignment);
             var annotation = ANNOTATION.matcher(left);
-            if (annotation.find()) return List.of(annotation.group(1).strip());
+            if (annotation.find()) {
+                String type = text.substring(start + annotation.start(1), start + annotation.end(1)).strip();
+                if (!type.isEmpty()) return List.of(type);
+            }
             if (parent != null && parent.kind == '(') return resolver.argumentTypes(literal.open);
             int boundary = Math.max(Math.max(left.lastIndexOf(';'), left.lastIndexOf('\n')), left.lastIndexOf('}'));
             String target = left.substring(boundary + 1).strip();
@@ -203,7 +210,8 @@ public final class TemplateLiterals {
             start = offset;
         }
         int keyEnd = start;
-        boolean quoted = start < end && (text.charAt(start) == '"' || text.charAt(start) == '\'');
+        boolean escaped = start < end && text.charAt(start) == '`';
+        boolean quoted = escaped || start < end && (text.charAt(start) == '"' || text.charAt(start) == '\'');
         if (quoted) {
             char quote = text.charAt(start); keyEnd++;
             while (keyEnd < end && text.charAt(keyEnd) != quote) keyEnd++;
@@ -212,7 +220,8 @@ public final class TemplateLiterals {
         int colon = skipTrivia(keyEnd, end);
         if (offset > keyEnd || start < offset && !quoted && keyEnd == start) return null;
         String name = text.substring(start, keyEnd);
-        if (quoted) name = name.substring(1).replaceAll("[\"']$", "");
+        if (escaped) name = top.mcfpp.syntax.IdentifierSyntax.canonicalName(name);
+        else if (quoted) name = name.substring(1).replaceAll("[\"']$", "");
         return new KeySite(start, keyEnd, colon < end && text.charAt(colon) == ':', name);
     }
     public List<Field> completions(Literal literal, KeySite site) {
@@ -259,9 +268,10 @@ public final class TemplateLiterals {
                 Literal child = startingAt(entry.valueStart);
                 boolean contextual = child != null && ((child.kind == '{' && resolver.fields(field.type, literal.open) != null) ||
                         (child.kind == '[' && elementType(field.type) != null));
-                String actual = contextual ? field.type : resolver.valueType(value, entry.valueStart);
+                String actual = contextual ? field.type : resolver.valueType(value, entry.valueStart, field.type);
                 if (actual != null && !resolver.isAssignable(field.type, actual)) problems.add(new Problem(
-                        entry.valueStart, entry.valueEnd, "Field `" + entry.name + "` type mismatch: expected `" + field.type + "`, found `" + actual + "`"));
+                        entry.valueStart, entry.valueEnd, "Field `" + entry.name + "` type mismatch: expected `" + field.type
+                        + "`, found `" + resolver.diagnosticType(field.type, actual) + "`"));
             }
         }
         if (missing && literal.close < text.length()) for (Field field : fields.values())

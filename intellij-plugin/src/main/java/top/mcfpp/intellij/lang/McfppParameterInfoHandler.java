@@ -16,6 +16,13 @@ public final class McfppParameterInfoHandler
         implements ParameterInfoHandler<PsiElement, McfppCallableInfo>, DumbAware {
     @Override
     public @Nullable PsiElement findElementForParameterInfo(@NotNull CreateParameterInfoContext context) {
+        if (McfppLspState.isRunning(context.getFile().getProject())) return null;
+        var site = McfppAnnotationEditor.argumentsAt(context.getFile(), context.getOffset());
+        var signatures = McfppAnnotations.signatures(context.getFile(), site);
+        if (!signatures.isEmpty()) {
+            context.setItemsToShow(signatures.toArray());
+            return context.getFile().findElementAt(site.open());
+        }
         McfppCallContext call = McfppCallContext.atCaret(context.getFile(), context.getOffset());
         if (call == null) return null;
         List<McfppCallableInfo> callables = McfppSymbolResolver.findCallables(call.callee());
@@ -31,12 +38,22 @@ public final class McfppParameterInfoHandler
 
     @Override
     public @Nullable PsiElement findElementForUpdatingParameterInfo(@NotNull UpdateParameterInfoContext context) {
+        if (McfppLspState.isRunning(context.getFile().getProject())) return null;
+        var site = McfppAnnotationEditor.argumentsAt(context.getFile(), context.getOffset());
+        if (site != null && !McfppAnnotations.signatures(context.getFile(), site).isEmpty())
+            return context.getFile().findElementAt(site.open());
         McfppCallContext call = McfppCallContext.atCaret(context.getFile(), context.getOffset());
         return call == null ? null : call.openParenthesis();
     }
 
     @Override
     public void updateParameterInfo(@NotNull PsiElement owner, @NotNull UpdateParameterInfoContext context) {
+        var site = McfppAnnotationEditor.argumentsAt(context.getFile(), context.getOffset());
+        if (site != null && owner.getTextOffset() == site.open()) {
+            context.setParameterOwner(owner);
+            context.setCurrentParameter(site.index());
+            return;
+        }
         McfppCallContext call = McfppCallContext.atCaret(context.getFile(), context.getOffset());
         if (call == null || !owner.isEquivalentTo(call.openParenthesis())) {
             context.removeHint();

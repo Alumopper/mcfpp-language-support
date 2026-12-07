@@ -76,7 +76,7 @@ final class McfppSemanticTokens {
                 if (isNamespaceQualifier(tokens, index)) {
                     attributes.put(token.start(), McfppSyntaxHighlighter.NAMESPACE);
                 } else if (isFunctionCall(tokens, index)) {
-                    attributes.put(token.start(), declaredTypes.contains(token.text()) || startsWithUppercase(token.text())
+                    attributes.put(token.start(), declaredTypes.contains(token.name()) || startsWithUppercase(token.text())
                             ? McfppSyntaxHighlighter.TYPE_NAME
                             : McfppSyntaxHighlighter.FUNCTION_CALL);
                 } else if (isMemberAccess(tokens, index)) {
@@ -235,7 +235,7 @@ final class McfppSemanticTokens {
 
         for (Token token : tokens) {
             if (token.type() != McfppTokenTypes.IDENTIFIER || declarations.containsKey(token.start())) continue;
-            List<McfppSymbol> candidates = locals.get(token.text());
+            List<McfppSymbol> candidates = locals.get(token.name());
             if (candidates == null) continue;
             for (McfppSymbol candidate : candidates) {
                 if (candidate.nameOffset() < token.start() && candidate.scopeContains(token.start())) {
@@ -397,6 +397,7 @@ final class McfppSemanticTokens {
     }
 
     private record Token(IElementType type, String text, int start, boolean newlineBefore) {
+        String name() { return McfppNames.canonical(text); }
     }
 
     record Analysis(Map<Integer, TextAttributesKey> attributes, List<EmbeddedRange> embeddedRanges) {

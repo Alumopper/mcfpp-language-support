@@ -40,6 +40,7 @@ import org.eclipse.lsp4j.TypeHierarchySubtypesParams
 import org.eclipse.lsp4j.TypeHierarchySupertypesParams
 import org.eclipse.lsp4j.TypeDefinitionParams
 import org.eclipse.lsp4j.VersionedTextDocumentIdentifier
+import org.eclipse.lsp4j.WorkspaceFolder
 import org.eclipse.lsp4j.services.LanguageClient
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -48,6 +49,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.io.TempDir
 import kotlin.io.path.writeText
@@ -57,6 +59,51 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MCFPPLanguageServerTest {
+    @Test fun compilerJarReplacementRefreshesOpenDocumentApi(@TempDir root: Path) {
+        val jar = root.resolve("mcfpp.jar")
+        fun writeIndex(members: String) {
+            val next = Files.createTempFile(root, "compiler", ".jar")
+            java.util.zip.ZipOutputStream(Files.newOutputStream(next)).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("editor/value-members.json"))
+                zip.write("""{"formatVersion":2,"members":$members,"receiverAliases":{}}""".toByteArray())
+            }
+            Files.move(next, jar, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        writeIndex("[]")
+        val property = "mcfpp.stdlib.jar"
+        val previous = System.setProperty(property, jar.toString())
+        val uri = root.resolve("main.mcfpp").toUri().toString()
+        val source = "func use(value: string) { value.fromUpdatedJar(1) }"
+        val oldDiagnostics = CountDownLatch(1)
+        val newDiagnostics = CountDownLatch(1)
+        val server = MCFPPLanguageServer()
+        try {
+            server.connect(RecordingLanguageClient(oldDiagnostics) { params ->
+                if (params.uri != uri) false
+                else if (params.diagnostics.any { "Undefined symbol `fromUpdatedJar`" == it.message }) true
+                else {
+                    if (params.diagnostics.none { it.severity == DiagnosticSeverity.Error }) newDiagnostics.countDown()
+                    false
+                }
+            })
+            server.initialize(InitializeParams().apply { workspaceFolders = listOf(WorkspaceFolder(root.toUri().toString(), "project")) }).get()
+            val service = server.textDocumentService
+            service.didOpen(DidOpenTextDocumentParams(TextDocumentItem(uri, "mcfpp", 1, source)))
+            assertTrue(oldDiagnostics.await(20, TimeUnit.SECONDS))
+            writeIndex("""[{"caller":"string","name":"fromUpdatedJar","normalParams":["int"],"parameterNames":["value"],"returnType":"void"}]""")
+            assertTrue(newDiagnostics.await(20, TimeUnit.SECONDS))
+            val params = CompletionParams(TextDocumentIdentifier(uri), Position(0, source.indexOf("fromUpdatedJar") + 3))
+            assertTrue(service.completion(params).get().left.any { it.label == "fromUpdatedJar" })
+            val signature = SignatureHelpParams(TextDocumentIdentifier(uri), Position(0, source.indexOf("(1)") + 1))
+            assertTrue(service.signatureHelp(signature).get().signatures.any { it.label.contains("value: int") })
+        } finally {
+            server.shutdown().get()
+            if (previous == null) System.clearProperty(property) else System.setProperty(property, previous)
+            MCFPPValueMembers.refresh()
+            top.mcfpp.language.AnnotationCatalog.reloadBuiltins()
+        }
+    }
+
     @Test fun enumMembersInEditor(@TempDir root: Path) {
         root.resolve("mcfpp.json").writeText("""{"compileArgs":["-ignoreStdLib"]}""")
         val library = root.resolve("modes.mcfpp")
@@ -141,6 +188,56 @@ class MCFPPLanguageServerTest {
     }
 
     @Test
+    fun `math functions resolve with same named template fields`(@TempDir root: Path) {
+        root.resolve("mcfpp.toml").writeText("schema=1\nnamespace=\"easing\"\nversion=\"26.3\"\n")
+        val uri = root.resolve("src/main/mcfpp/easing.mcfpp").toUri().toString()
+        val source = """
+            import mcfpp.math: *
+
+            const PI: float = 3.141592653589793
+
+            func linear(p: float): float { return p }
+            func sineIn(p: float): float { return sin(p * PI) }
+            func easeInSine(p: float): float { return 1.0 - cos(p * PI / 2.0) }
+
+            func localSin(p: float): float {
+                var sin: (float) -> float = { value: float -> value }
+                return sin(p)
+            }
+
+            func unresolved(p: float): float { return missingTrig(p) }
+        """.trimIndent()
+        val analyzed = CountDownLatch(1)
+        val diagnostics = AtomicReference<List<Diagnostic>>()
+        val server = MCFPPLanguageServer()
+        server.connect(RecordingLanguageClient(analyzed) { params ->
+            if (params.uri == uri) { diagnostics.set(params.diagnostics); true } else false
+        })
+        server.initialize(InitializeParams().apply {
+            workspaceFolders = listOf(WorkspaceFolder(root.toUri().toString(), "easing"))
+        }).get()
+        try {
+            val service = server.textDocumentService
+            val document = TextDocumentIdentifier(uri)
+            service.didOpen(DidOpenTextDocumentParams(TextDocumentItem(uri, "mcfpp", 1, source)))
+            assertTrue(analyzed.await(30, TimeUnit.SECONDS))
+            assertEquals(listOf("Undefined symbol `missingTrig`"),
+                diagnostics.get().filter { it.severity == DiagnosticSeverity.Error }.map { it.message })
+
+            for ((name, call) in listOf("sin" to "sin(p * PI)", "cos" to "cos(p * PI / 2.0)")) {
+                val argument = offsetToPosition(source, source.indexOf(call) + name.length + 1)
+                val help = service.signatureHelp(SignatureHelpParams(document, argument)).get()
+                assertEquals("$name(x: float): float", help?.signatures?.single()?.label)
+            }
+            val localCall = offsetToPosition(source, source.indexOf("sin(p)"))
+            val localDeclaration = offsetToPosition(source, source.indexOf("sin: (float)"))
+            val target = service.definition(DefinitionParams(document, localCall)).get().left.single()
+            assertEquals(uri, target.uri)
+            assertEquals(localDeclaration, target.range.start)
+        } finally { server.shutdown().get() }
+    }
+
+    @Test
     fun `undefined arguments functions and declared types all produce diagnostics`(@TempDir root: Path) {
         root.resolve("mcfpp.json").writeText("""{"compileArgs":["-ignoreStdLib"]}""")
         val uri = root.resolve("unresolved.mcfpp").toUri().toString()
@@ -165,6 +262,54 @@ class MCFPPLanguageServerTest {
             assertEquals(setOf("Undefined symbol `w`", "Undefined symbol `missingHelper`", "Undefined symbol `MissingType`"),
                 diagnostics.get().filter { it.code?.left == "mcfpp.undefined-symbol" }.map { it.message }.toSet())
         } finally { server.shutdown().get() }
+    }
+
+    @Test
+    fun `documents opened without workspace roots use their project library`(@TempDir root: Path) {
+        root.resolve("mcfpp.toml").writeText("schema = 1\nname = \"rootless\"\nnamespace = \"rootless\"\nversion = \"26.3\"")
+        val sourceDir = Files.createDirectories(root.resolve("src/main/mcfpp"))
+        val uri = sourceDir.resolve("probe.mcfpp").toUri().toString()
+        val analyzed = CountDownLatch(1)
+        val diagnostics = AtomicReference<List<Diagnostic>>()
+        val server = MCFPPLanguageServer()
+        server.connect(RecordingLanguageClient(analyzed) { published ->
+            if (published.uri == uri) { diagnostics.set(published.diagnostics); true } else false
+        })
+        server.initialize(InitializeParams().apply { workspaceFolders = emptyList() }).get()
+        try {
+            val service = server.textDocumentService
+            val incompleteUri = sourceDir.resolve("completion.mcfpp").toUri().toString()
+            service.didOpen(DidOpenTextDocumentParams(TextDocumentItem(incompleteUri, "mcfpp", 1,
+                "func complete(zombie: Zombie) { var hp = zombie.dat().\n}")))
+            service.didOpen(DidOpenTextDocumentParams(TextDocumentItem(uri, "mcfpp", 1,
+                "func probe(zombie: Zombie) { var hp: NBTRef<float> = zombie.dat().Health; }")))
+            assertTrue(analyzed.await(30, TimeUnit.SECONDS))
+            assertTrue(diagnostics.get().isEmpty(), diagnostics.get().toString())
+        } finally {
+            server.shutdown().get()
+        }
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun `legacy root path indexes the target library`(@TempDir root: Path) {
+        root.resolve("mcfpp.json").writeText("""{"version":"1.21.8"}""")
+        val uri = root.resolve("address.mcfpp").toUri().toString()
+        val analyzed = CountDownLatch(1)
+        val diagnostics = AtomicReference<List<Diagnostic>>()
+        val server = MCFPPLanguageServer()
+        server.connect(RecordingLanguageClient(analyzed) { published ->
+            if (published.uri == uri) { diagnostics.set(published.diagnostics); true } else false
+        })
+        server.initialize(InitializeParams().apply { rootPath = root.toString() }).get()
+        try {
+            val source = "func probe(zombie: Zombie) { var hp: NBTRef<float> = zombie.dat().Health; }"
+            server.textDocumentService.didOpen(DidOpenTextDocumentParams(TextDocumentItem(uri, "mcfpp", 1, source)))
+            assertTrue(analyzed.await(30, TimeUnit.SECONDS))
+            assertTrue(diagnostics.get().isEmpty(), diagnostics.get().toString())
+        } finally {
+            server.shutdown().get()
+        }
     }
 
     @Test
@@ -363,7 +508,7 @@ class MCFPPLanguageServerTest {
             assertTrue(foldingRanges.any { it.startLine == 0 && it.endLine == 3 }, "Folding ranges: $foldingRanges")
 
             val invalidRename = service.rename(
-                RenameParams(TextDocumentIdentifier(uri), Position(0, 6), "not valid")
+                RenameParams(TextDocumentIdentifier(uri), Position(0, 6), "not`valid")
             ).get()
             assertTrue(invalidRename.changes.isNullOrEmpty())
         } finally {
@@ -1041,7 +1186,7 @@ class MCFPPLanguageServerTest {
             val messages = publishedDiagnostics.get().map { it.message }
 
             assertTrue("Undefined symbol `missing`" in messages, "Diagnostics: $messages")
-            assertTrue("Undefined symbol `absent`" in messages, "Diagnostics: $messages")
+            assertTrue("Undefined symbol `sample:absent`" in messages, "Diagnostics: $messages")
             assertTrue(publishedDiagnostics.get().filter { it.message.startsWith("Undefined symbol `") }
                 .all { it.code?.left == "mcfpp.undefined-symbol" })
             assertEquals(1, messages.count { it.contains("`hidden`") }, "Diagnostics: $messages")
@@ -1649,17 +1794,24 @@ class MCFPPLanguageServerTest {
     fun `inlay hints expose inferred types and callable parameter names`() {
         val analyzed = CountDownLatch(1)
         val server = MCFPPLanguageServer()
-        server.connect(RecordingLanguageClient(analyzed) { true })
+        var diagnostics = emptyList<Diagnostic>()
+        server.connect(RecordingLanguageClient(analyzed) { diagnostics = it.diagnostics; true })
         server.initialize(InitializeParams()).get()
         val service = server.getTextDocumentService()
         val uri = "file:///inlay-hints.mcfpp"
         val text = """
             func mix<limit: int>(value: int, label: string) {
             }
-            func main() {
+            func main(used: ScoreRef, capacity: ScoreRef) {
                 var inferred = 5;
                 mix<4>(inferred, "x");
+                useValue(3) { n -> n }
+                useValue(3, { n -> n })
+                used.tryRead { n -> var snapshot = n }
+                var total: int = used + capacity
+                used += 2
             }
+            func useValue(input: int, callback: (int) -> int) {}
         """.trimIndent()
 
         try {
@@ -1667,15 +1819,16 @@ class MCFPPLanguageServerTest {
             assertTrue(analyzed.await(5, TimeUnit.SECONDS), "Document analysis did not finish")
 
             val hints = service.inlayHint(
-                InlayHintParams(TextDocumentIdentifier(uri), Range(Position(0, 0), Position(6, 0)))
+                InlayHintParams(TextDocumentIdentifier(uri), Range(Position(0, 0), Position(text.lines().size, 0)))
             ).get()
             assertTrue(hints.any {
                 it.position == Position(3, 16) && it.label.left == ": int" && it.kind == InlayHintKind.Type
             }, "Inlay hints: $hints")
             assertEquals(
-                listOf("limit:", "value:", "label:"),
+                listOf("limit:", "value:", "label:", "input:", "input:", "callback:"),
                 hints.filter { it.kind == InlayHintKind.Parameter }.map { it.label.left }
             )
+            assertFalse(diagnostics.any { it.message.startsWith("Type mismatch") }, diagnostics.toString())
         } finally {
             server.shutdown().get()
         }

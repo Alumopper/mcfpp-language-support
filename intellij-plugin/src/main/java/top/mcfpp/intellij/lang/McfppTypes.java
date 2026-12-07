@@ -1,6 +1,7 @@
 package top.mcfpp.intellij.lang;
 
 import com.intellij.openapi.util.TextRange;
+import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -10,57 +11,133 @@ final class McfppTypes {
     private McfppTypes() {
     }
 
+    static @Nullable String nbtArgument(@Nullable String type) {
+        if (type == null || !type.endsWith(">")) return null;
+        if (type.startsWith("NBTRef<") || type.startsWith("NBTView<")) {
+            return type.substring(type.indexOf('<') + 1, type.length() - 1).strip();
+        }
+        return null;
+    }
+
+    static @Nullable String indexType(@Nullable String type) {
+        var vector = top.mcfpp.language.VectorTypes.parse(type);
+        if (vector != null) return vector.component();
+        String value = nbtArgument(type);
+        if (value == null || !type.startsWith("NBTRef<")) return null;
+        String element = switch (value) {
+            case "ByteArray" -> "byte";
+            case "IntArray" -> "int";
+            case "LongArray" -> "long";
+            default -> {
+                int open = value.indexOf('<');
+                if (open < 0 || !value.endsWith(">")) yield null;
+                var args = top.mcfpp.language.StructuralTypes.split(value.substring(open + 1, value.length() - 1), ',');
+                yield switch (value.substring(0, open).strip()) {
+                    case "list", "dict", "map" -> args.isEmpty() ? null : args.getLast();
+                    default -> null;
+                };
+            }
+        };
+        return element == null ? null : "NBTRef<" + element + ">";
+    }
+
+    static int lastTokenOffset(String source, com.intellij.psi.tree.IElementType type) {
+        int offset = -1;
+        for (var token : McfppTokenScanner.lex(source).tokens()) {
+            if (token.type() == type) offset = token.start();
+        }
+        return offset;
+    }
+
+    static int memberSeparator(String source) {
+        int offset = -1;
+        int depth = 0;
+        for (var token : McfppTokenScanner.lex(source).tokens()) {
+            switch (token.text()) {
+                case "(", "[", "{", "<" -> depth++;
+                case ")", "]", "}", ">" -> depth--;
+                case ".", "?." -> { if (depth == 0) offset = token.end() - 1; }
+                default -> { }
+            }
+        }
+        return offset;
+    }
+
+    static @Nullable String memberReceiver(PsiFile file, int dot) {
+        CharSequence source = file.getViewProvider().getContents();
+        String receiver = top.mcfpp.language.MemberExpressions.receiverBefore(source, dot);
+        if (receiver == null) return null;
+        int end = dot > 0 && source.charAt(dot - 1) == '?' ? dot - 1 : dot;
+        while (end > 0 && Character.isWhitespace(source.charAt(end - 1))) end--;
+        int start = end - receiver.length();
+        for (var token : McfppTokenScanner.lex(receiver).tokens()) {
+            if (token.type() == McfppTokenTypes.COLON &&
+                    McfppDeclarationSyntax.isAnnotationColon(source, start + token.start()))
+                return receiver.substring(token.end()).strip();
+        }
+        return receiver;
+    }
+
+    static int assignmentOffset(String source) {
+        for (var token : McfppTokenScanner.lex(source).tokens()) {
+            if (token.type() == McfppTokenTypes.OPERATOR && token.text().equals("=")) return token.start();
+        }
+        return -1;
+    }
+
+    static int genericOffset(String source) {
+        for (var token : McfppTokenScanner.lex(source).tokens()) {
+            if (token.type() == McfppTokenTypes.OPERATOR && token.text().equals("<")) return token.start();
+        }
+        return -1;
+    }
+
+    static int annotationOffset(String source) {
+        for (var token : McfppTokenScanner.lex(source).tokens()) {
+            if (token.type() == McfppTokenTypes.COLON) return token.start();
+            if (token.type() == McfppTokenTypes.OPERATOR && token.text().equals("=")) break;
+        }
+        return -1;
+    }
+
     static @Nullable String declaredType(McfppSymbol symbol) {
         String signature = symbol.signature();
-        int assignment = signature.indexOf('=');
+        int assignment = assignmentOffset(signature);
         String initializer = assignment >= 0 ? signature.substring(assignment + 1).strip() : "";
+        if (initializer.endsWith(";")) initializer = initializer.substring(0, initializer.length() - 1).stripTrailing();
         if (assignment >= 0) signature = signature.substring(0, assignment).stripTrailing();
-        int annotation = signature.indexOf(':');
+        int annotation = annotationOffset(signature);
         if (annotation < 0) {
             if ("<lambda>".equals(symbol.owner())) return null;
             String builtin = top.mcfpp.language.EntityBuiltins.factoryType(initializer);
             if (builtin != null) return builtin;
-            String factory = initializer.substring(0, initializer.contains("(") ? initializer.indexOf('(') : initializer.length()).strip();
-            int generic = factory.indexOf('<');
-            String name = generic >= 0 ? factory.substring(0, generic) : factory;
-            name = name.substring(name.lastIndexOf(':') + 1).strip();
-            if (initializer.contains("(") && name.equals("scoreRef")) return "ScoreRef";
-            if (initializer.contains("(") && factory.endsWith(">") &&
-                    List.of("nbtStorageRef", "nbtEntityRef", "nbtBlockRef").contains(name)) return "NBTRef" + factory.substring(generic);
+            String reference = top.mcfpp.language.NbtBuiltins.referenceFactoryType(initializer);
+            if (reference != null) return reference;
             return symbol.kind() == McfppSymbolKind.PARAMETER &&
                     signature.matches("[A-Za-z_$][A-Za-z0-9_$]*(?:\\s*=.*)?") ? "type" : null;
         }
-        int cursor = annotation + 1;
-        while (cursor < signature.length() && Character.isWhitespace(signature.charAt(cursor))) cursor++;
-        if (cursor < signature.length() && (signature.charAt(cursor) == '(' || signature.charAt(cursor) == '{' || signature.startsWith("context(", cursor))) return signature.substring(cursor).strip();
-        int start = cursor;
-        while (cursor < signature.length()) {
-            char value = signature.charAt(cursor);
-            if (!(Character.isUnicodeIdentifierPart(value) || value == '_' || value == '$' || value == '.' || value == ':')) {
-                break;
-            }
-            cursor++;
-        }
-        if (cursor == start) return null;
-        String type = signature.substring(start, cursor);
-        // EntityRef<T> keeps its type argument; it selects the template member set.
-        if (cursor < signature.length() && signature.charAt(cursor) == '<') {
-            int depth = 0;
-            for (int index = cursor; index < signature.length(); index++) {
-                char value = signature.charAt(index);
-                if (value == '<') depth++;
-                else if (value == '>' && --depth == 0) {
-                    type = signature.substring(start, index + 1);
-                    break;
-                }
+        return typeText(signature.substring(annotation + 1));
+    }
+
+    static @Nullable String typeText(String text) {
+        var tokens = McfppTokenScanner.lex(text).tokens();
+        if (tokens.isEmpty()) return null;
+        int depth = 0;
+        for (var token : tokens) {
+            switch (token.text()) {
+                case "(", "[", "{", "<" -> depth++;
+                case ")", "]", "}", ">" -> depth--;
+                case ";", "=" -> { if (depth == 0) return text.substring(0, token.start()).strip(); }
+                default -> { }
             }
         }
-        int colon = type.lastIndexOf(':');
-        return colon < 0 ? type : type.substring(colon + 1);
+        return text.substring(tokens.getFirst().start(), tokens.getLast().end()).strip();
     }
 
     static @Nullable String receiverType(String expression, McfppFileModel model, int offset) {
         expression = expression.strip();
+        String reference = top.mcfpp.language.NbtBuiltins.referenceFactoryType(expression);
+        if (reference != null) return reference;
         if (expression.startsWith("{") && expression.endsWith("}")) return "nbt";
         String literalType = stringLiteralType(expression);
         if (literalType != null) return literalType;
@@ -68,13 +145,13 @@ final class McfppTypes {
         if (mergeReceiver != null && "nbt".equals(receiverType(mergeReceiver, model, offset))) return "nbt";
         if (expression.strip().startsWith("@")) return "entity";
         String[] parts = expression.strip().split("\\s*\\.\\s*");
-        String type = parts[0];
+        String type = McfppNames.canonical(parts[0]);
         var locals = model.visibleLocalSymbols(type, offset);
         if (!locals.isEmpty()) {
             type = declaredType(locals.getFirst());
             if (type == null) {
                 String signature = locals.getFirst().signature();
-                int assignment = signature.indexOf('=');
+                    int assignment = assignmentOffset(signature);
                 if (assignment >= 0) {
                     String value = signature.substring(assignment + 1).strip();
                     String factoryOwner = top.mcfpp.language.MemberExpressions.calledMemberReceiver(value, "new");
@@ -143,15 +220,11 @@ final class McfppTypes {
 
     private static String parameterType(String signature, TextRange range) {
         String parameter = McfppParameterSyntax.declaration(range.substring(signature)).text().strip();
-        int assignment = parameter.indexOf('=');
+        int assignment = assignmentOffset(parameter);
         if (assignment >= 0) parameter = parameter.substring(0, assignment).stripTrailing();
-        int annotation = parameter.indexOf(':');
-        String type = annotation < 0 ? parameter : parameter.substring(annotation + 1).strip();
-        if (type.contains("->")) return type;
-        int space = type.lastIndexOf(' ');
-        if (space >= 0) type = type.substring(space + 1);
-        int colon = type.lastIndexOf(':');
-        return colon < 0 ? type : type.substring(colon + 1);
+        int annotation = annotationOffset(parameter);
+        String type = typeText(annotation < 0 ? parameter : parameter.substring(annotation + 1));
+        return type == null ? "any" : type;
     }
 
     private static int wordIndex(String text, String word) {

@@ -38,12 +38,12 @@ public final class McfppNamedElement extends ASTWrapperPsiElement implements Psi
     @Override
     public @Nullable String getName() {
         PsiElement identifier = getNameIdentifier();
-        return identifier == null ? null : identifier.getText();
+        return identifier == null ? null : McfppNames.canonical(identifier.getText());
     }
 
     @Override
     public @NotNull PsiElement setName(@NotNull String name) {
-        if (!McfppNames.isIdentifier(name)) return this;
+        if (!McfppNames.isRepresentable(name)) return this;
         PsiElement identifier = getNameIdentifier();
         if (identifier == null) return this;
 

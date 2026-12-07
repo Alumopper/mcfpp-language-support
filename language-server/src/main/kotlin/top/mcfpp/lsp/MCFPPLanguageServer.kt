@@ -55,7 +55,8 @@ class MCFPPLanguageServer : LanguageServer, LanguageClientAware {
     override fun initialize(params: InitializeParams): CompletableFuture<InitializeResult> {
         definitionLinks = params.capabilities?.textDocument?.definition?.linkSupport == true
         val roots = params.workspaceFolders?.mapNotNull { it.uri }?.takeIf { it.isNotEmpty() }
-            ?: params.rootUri?.let(::listOf)
+            ?: params.rootUri?.takeIf(String::isNotBlank)?.let(::listOf)
+            ?: params.rootPath?.takeIf(String::isNotBlank)?.let(::listOf)
             ?: emptyList()
         textDocumentService.setWorkspaceRoots(roots)
         if (params.initializationOptions != null) runCatching {
@@ -68,7 +69,7 @@ class MCFPPLanguageServer : LanguageServer, LanguageClientAware {
             change = TextDocumentSyncKind.Incremental
             setSave(SaveOptions(true))
         })
-        capabilities.completionProvider = CompletionOptions(false, listOf(".", ":", "@", "/", "#", "\"", "'"))
+        capabilities.completionProvider = CompletionOptions(false, listOf(".", ":", "<", "@", "/", "#", "\"", "'"))
         capabilities.signatureHelpProvider = SignatureHelpOptions(listOf("(", "<", ","), listOf(","))
         capabilities.definitionProvider = Either.forLeft(true)
         capabilities.declarationProvider = Either.forLeft(true)
