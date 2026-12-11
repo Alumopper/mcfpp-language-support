@@ -14,7 +14,7 @@ data class MCFPPRunnable(val id: String, val range: Range, val test: Boolean)
 internal class MCFPPAnnotationQueries(private val workspace: MCFPPWorkspaceView, private val projects: MCFPPProjectIndex) {
     private fun syntax(analysis: MCFPPDocumentAnalysis) = workspace.symbolCaches.forDocument(analysis).annotations
 
-    private fun visibleAnnotations(analysis: MCFPPDocumentAnalysis): Map<String, AnnotationCatalog.Entry> {
+    internal fun visibleAnnotations(analysis: MCFPPDocumentAnalysis): Map<String, AnnotationCatalog.Entry> {
         val syntax = syntax(analysis)
         return AnnotationCatalog.visible(syntax.namespace() ?: projects.namespaceForUri(analysis.uri).orEmpty(),
             syntax.imports(), projects.sourceProject(analysis.uri)?.annotations.orEmpty(), "/src/test/mcfpp/" in analysis.uri)
@@ -125,10 +125,10 @@ internal class MCFPPAnnotationQueries(private val workspace: MCFPPWorkspaceView,
         val test = "/src/test/mcfpp/" in analysis.uri
         val visible = visibleAnnotations(analysis)
         val annotated = syntax(analysis).uses().filter { use ->
-            if (use.manualFunctionOffset() < 0 || use.arguments().isNotEmpty()) return@filter false
+            if (use.manualFunctionOffset() < 0) return@filter false
             val provider = AnnotationCatalog.resolve(visible, use.name(), use.target())
             if (test) provider?.namespace() == "mcfpp.test" && provider.name() == "Test"
-            else AnnotationSyntax.isManualRun(provider)
+            else use.arguments().isEmpty() && AnnotationSyntax.isManualRun(provider)
         }.groupingBy { it.manualFunctionOffset() }.eachCount()
         return analysis.topLevelSymbols.mapNotNull { symbol ->
             if (symbol.kind != SymbolKind.Function) return@mapNotNull null

@@ -34,7 +34,10 @@ import org.eclipse.lsp4j.WorkspaceEdit
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.eclipse.lsp4j.jsonrpc.messages.Either3
 
-internal class MCFPPHierarchyAndRefactorHandler(private val workspace: MCFPPWorkspaceView) {
+internal class MCFPPHierarchyAndRefactorHandler(
+    private val workspace: MCFPPWorkspaceView,
+    private val sourceInspections: Boolean = false,
+) {
     fun prepareCallHierarchy(params: CallHierarchyPrepareParams, analysis: MCFPPDocumentAnalysis): List<CallHierarchyItem> {
         val symbol = workspace.resolveSymbolAt(params, analysis)
             ?.takeIf { it.kind in CALLABLE_SYMBOL_KINDS && !it.isExternal }
@@ -243,6 +246,7 @@ internal class MCFPPHierarchyAndRefactorHandler(private val workspace: MCFPPWork
             buildList {
                 duplicateDeclarationAction(analysis, params.textDocument.uri, diagnostic)?.let(::add)
                 missingSemicolonAction(params.textDocument.uri, diagnostic)?.let(::add)
+                if (sourceInspections) MCFPPSourceQuickFixes(workspace, analysis).action(diagnostic)?.let(::add)
             }
         }
     }

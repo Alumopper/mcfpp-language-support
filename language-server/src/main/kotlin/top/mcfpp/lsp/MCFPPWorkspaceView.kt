@@ -40,6 +40,7 @@ internal class MCFPPWorkspaceView(
     val annotations = MCFPPAnnotationQueries(this, projectIndex)
 
     fun namespaceForUri(uri: String): String? = projectIndex.namespaceForUri(uri)
+    fun projectForUri(uri: String): MCFPPProjectConfig? = projectIndex.sourceProject(uri)
     class SymbolCaches {
         @Volatile var workspace: List<MCFPPSymbol>? = null
         @Volatile private var macroSignatures: Map<MacroSignatureKey, MCFPPSymbol>? = null

@@ -41,7 +41,7 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
 
     private val projectIndex = MCFPPProjectIndex()
     val workspace = MCFPPWorkspaceView(projectIndex) { analyses }
-    val diagnosticsAndTokens = MCFPPDiagnosticsAndTokensHandler(workspace)
+    val diagnosticsAndTokens = MCFPPDiagnosticsAndTokensHandler(workspace, server.sourceInspections)
 
 
     private val projectRefreshLock = Any()
@@ -145,6 +145,7 @@ internal class MCFPPDocumentLifecycle(private val server: MCFPPLanguageServer) {
                 scheduleDocumentAnalysis(uri, snapshot, 0)
             }
         }
+        if (server.sourceInspections) scheduleDependentDiagnosticsRefresh(uri)
     }
 
     fun formatting(params: DocumentFormattingParams): CompletableFuture<List<TextEdit>> {

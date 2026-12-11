@@ -20,7 +20,8 @@ data class MCFPPImport(
     val importedName: String,
     val alias: String?,
     val source: String? = null,
-    val aliasRange: Range? = null
+    val aliasRange: Range? = null,
+    val range: Range? = null,
 )
 
 data class MCFPPFunctionParameter(
@@ -377,6 +378,9 @@ object MCFPPDocumentIndex {
                 ?.takeIf { declaration.FROM() != null && it.startIndex >= 0 }?.text
             val range = alias?.let { positions.range(positions.span(it)) }
             MCFPPImport(namespace, name, alias?.text?.let(IdentifierSyntax::canonicalName),
-                source?.let(IdentifierSyntax::canonicalName), range)
+                source?.let(IdentifierSyntax::canonicalName), range, declaration.stop?.let {
+                    val start = positions.span(declaration.start).start()
+                    positions.range(SourcePositions.Span(start, positions.span(it).end()))
+                })
         }
 }

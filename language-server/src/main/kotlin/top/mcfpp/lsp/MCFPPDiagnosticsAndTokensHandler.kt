@@ -23,7 +23,10 @@ private data class DuplicateDeclarationKey(
     val parameterSignature: String
 )
 
-internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWorkspaceView) {
+internal class MCFPPDiagnosticsAndTokensHandler(
+    private val workspace: MCFPPWorkspaceView,
+    private val sourceInspections: Boolean = false,
+) {
     fun semanticTokensFull(analysis: MCFPPDocumentAnalysis): SemanticTokens =
         SemanticTokens(encodeSemanticTokens(semanticTokenEntries(analysis)))
 
@@ -65,6 +68,9 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
         diagnostics += workspace.enumCallableDiagnostics(document)
         diagnostics += workspace.nbtTypeArgumentDiagnostics(document)
         diagnostics += workspace.resources.diagnostics(document)
+        if (sourceInspections && document.parserDiagnostics.none { it.severity == DiagnosticSeverity.Error }) {
+            diagnostics += MCFPPSourceInspections(workspace, document).diagnostics(checkCurrent)
+        }
         document.referenceOccurrencesByName.values.flatten().filter { it.isAssignmentTarget }.forEach {
             val symbol = workspace.resolveReferenceOccurrence(document, it)
             if (symbol?.isReadOnly == true && (symbol.kind == SymbolKind.EnumMember ||

@@ -69,7 +69,7 @@ class MCFPPTextDocumentService(private val server: MCFPPLanguageServer) : TextDo
     private val completion = MCFPPCompletionHandler(workspace)
     private val hoverAndSignature = MCFPPHoverAndSignatureHandler(workspace)
     private val navigation = MCFPPNavigationHandler(workspace)
-    private val hierarchyAndRefactor = MCFPPHierarchyAndRefactorHandler(workspace)
+    private val hierarchyAndRefactor = MCFPPHierarchyAndRefactorHandler(workspace, server.sourceInspections)
 
     override fun didOpen(params: DidOpenTextDocumentParams) = lifecycle.didOpen(params)
 

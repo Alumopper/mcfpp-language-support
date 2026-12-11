@@ -28,7 +28,7 @@ import org.eclipse.lsp4j.services.WorkspaceService
 import top.mcfpp.language.McfppDocumentationData
 import java.util.concurrent.CompletableFuture
 
-class MCFPPLanguageServer : LanguageServer, LanguageClientAware {
+class MCFPPLanguageServer @JvmOverloads constructor(internal val sourceInspections: Boolean = false) : LanguageServer, LanguageClientAware {
     @org.eclipse.lsp4j.jsonrpc.services.JsonNotification("mcfpp/updateMniSymbols")
     fun updateMniSymbols(snapshot: top.mcfpp.language.MniSymbolSnapshot) {
         textDocumentService.updateMniSymbols(snapshot)

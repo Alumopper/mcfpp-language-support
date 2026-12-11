@@ -199,8 +199,13 @@ internal class MCFPPCompletionHandler(private val workspace: MCFPPWorkspaceView)
                     val line = analysis.line(position.line)
                     val end = escapedIdentifierRange(line, position.character)?.let { it.last + 1 } ?: position.character
                     val next = line.drop(end).dropWhile { it.isLetterOrDigit() || it == '_' }.firstOrNull { !it.isWhitespace() }
-                    if (symbol.kind in CALLABLE_SYMBOL_KINDS && insertTextFormat != InsertTextFormat.Snippet &&
-                        next !in setOf('(', '<', '{') && insertText != null) {
+                    val hasArguments = next in setOf('(', '<', '{')
+                    val firstPassenger = symbol.isStdlib && symbol.name == ContextBuiltins.FIRST_PASSENGER &&
+                        ContextBuiltins.isType(receiverType) && symbol.parameters.size == 2
+                    if (firstPassenger) {
+                        insertTextFormat = InsertTextFormat.Snippet
+                        if (!hasArguments) insertText += "({ slot -> \${1:false} }) { slot ->\n    \$0\n}"
+                    } else if (symbol.kind in CALLABLE_SYMBOL_KINDS && !hasArguments && insertText != null) {
                         val generic = symbol.typeParameters.isNotEmpty() || symbol.parameters.any { it.isReadOnly && !it.hasDefault }
                         val arguments = if (symbol.parameters.any { !it.isReadOnly }) "\$0" else ""
                         insertTextFormat = InsertTextFormat.Snippet
@@ -355,10 +360,6 @@ internal class MCFPPCompletionHandler(private val workspace: MCFPPWorkspaceView)
         }
         symbol.documentation?.takeIf { it.isNotBlank() }?.let {
             documentation = Either.forRight(MarkupContent(MarkupKind.MARKDOWN, DocumentationMarkdown.render(it)))
-        }
-        if (symbol.isSynthetic && symbol.name == ContextBuiltins.FIRST_PASSENGER && ContextBuiltins.isType(symbol.receiverType)) {
-            insertTextFormat = InsertTextFormat.Snippet
-            insertText = "$displayName({ slot -> \${1:false} }) { slot ->\n    \$0\n}"
         }
     }
 
