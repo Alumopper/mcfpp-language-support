@@ -40,7 +40,7 @@ final class McfppPsiParser implements PsiParser {
                 parseNamedAfter(builder, 1, McfppElementTypes.ENUM_DECLARATION);
             } else if ("typealias".equals(text)) {
                 parseTypeAlias(builder);
-            } else if ("constructor".equals(text) || "new".equals(text)) {
+            } else if ("constructor".equals(text) || ("new".equals(text) && !afterDot(builder))) {
                 parseConstructor(builder);
             } else if ("import".equals(text)) {
                 builder.advanceLexer();
@@ -74,6 +74,7 @@ final class McfppPsiParser implements PsiParser {
         }
         int scanned = 0;
         while (!builder.eof() && builder.getTokenType() != McfppTokenTypes.LEFT_PARENTHESIS && scanned++ < 32) {
+            if (recoveryDeclaration(builder)) return;
             builder.advanceLexer();
         }
         if (builder.getTokenType() == McfppTokenTypes.LEFT_PARENTHESIS) {
@@ -91,6 +92,10 @@ final class McfppPsiParser implements PsiParser {
         String previousText = null;
         int scanned = 0;
         while (!builder.eof() && scanned++ < 256) {
+            if (ordinal > 0 && recoveryDeclaration(builder)) {
+                rollback.rollbackTo();
+                return lastTopLevelIdentifier < 0 ? null : new FunctionHeader(lastTopLevelIdentifier, false);
+            }
             IElementType type = builder.getTokenType();
             String text = builder.getTokenText();
             if ("<".equals(text)) {
@@ -127,6 +132,7 @@ final class McfppPsiParser implements PsiParser {
         builder.advanceLexer();
         int scanned = 0;
         while (!builder.eof() && scanned++ < 32) {
+            if (recoveryDeclaration(builder)) return;
             if (builder.getTokenType() == McfppTokenTypes.LEFT_PARENTHESIS) {
                 parseParameters(builder, "(", ")");
                 return;
@@ -148,6 +154,7 @@ final class McfppPsiParser implements PsiParser {
         while (!builder.eof()) {
             IElementType type = builder.getTokenType();
             String text = builder.getTokenText();
+            if (recoveryDeclaration(builder)) return;
             boolean topLevel = parentheses == 0 && brackets == 0 && braces == 0 && angles == 0;
             if (closeText.equals(text) && topLevel) {
                 builder.advanceLexer();
@@ -302,6 +309,13 @@ final class McfppPsiParser implements PsiParser {
         declaration.drop();
     }
 
+    private static boolean afterDot(PsiBuilder builder) {
+        CharSequence text = builder.getOriginalText();
+        int index = builder.getCurrentOffset() - 1;
+        while (index >= 0 && Character.isWhitespace(text.charAt(index))) index--;
+        return index >= 0 && text.charAt(index) == '.';
+    }
+
     private static boolean atDeclarationStart(PsiBuilder builder) {
         CharSequence text = builder.getOriginalText();
         int index = builder.getCurrentOffset() - 1;
@@ -313,6 +327,17 @@ final class McfppPsiParser implements PsiParser {
         while (index >= 0 && Character.isJavaIdentifierPart(text.charAt(index))) index--;
         String word = text.subSequence(index + 1, end).toString();
         return "final".equals(word) || "abstract".equals(word);
+    }
+
+    private static boolean recoveryDeclaration(PsiBuilder builder) {
+        String text = builder.getTokenText();
+        if (text == null || afterDot(builder)) return false;
+        return switch (text) {
+            case "func", "constructor", "enum", "typealias", "namespace" -> true;
+            case "const", "inline", "entity", "abstract", "override", "public", "private", "protected" ->
+                    atDeclarationStart(builder) && "func".equals(nextWord(builder));
+            default -> false;
+        };
     }
 
     private static String nextWord(PsiBuilder builder) {

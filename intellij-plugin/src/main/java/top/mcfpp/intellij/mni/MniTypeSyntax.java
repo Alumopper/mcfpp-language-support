@@ -33,7 +33,7 @@ final class MniTypeSyntax {
         var params = declaration.readOnlyParams();
         if (params == null || params.readOnlyParameterList() == null) return new Arity(0, 0);
         var entries = params.readOnlyParameterList().readOnlyParameter();
-        return new Arity((int) entries.stream().filter(entry -> entry.value() == null).count(), entries.size());
+        return new Arity((int) entries.stream().filter(entry -> entry.expression() == null).count(), entries.size());
     }
 
     static Result parse(String source, boolean parameter, boolean macro, boolean allowEmpty) {

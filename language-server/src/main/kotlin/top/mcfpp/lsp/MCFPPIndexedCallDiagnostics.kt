@@ -22,13 +22,20 @@ internal fun indexedCallDiagnostics(
             if (call.readOnlyArguments.isNotEmpty() && symbol.parameters.none { it.isReadOnly })
                 report(call.range, "`$name` does not accept read-only arguments")
             val parameters = symbol.parameters.filterNot { it.isReadOnly }
+            val unknown = call.normalArgumentNames.mapIndexedNotNull { index, argument ->
+                if (argument == null || parameters.any { it.name == argument }) return@mapIndexedNotNull null
+                val range = call.normalArgumentRanges[index]
+                add(unknownArgument(document, document.argumentAt(range.start, call.normalArguments[index]), range, argument, name, parameters))
+                index
+            }
             val required = parameters.count { !it.hasDefault }
             if (call.normalArguments.size !in required..parameters.size) {
                 val count = if (required == parameters.size) "$required" else "$required..${parameters.size}"
-                report(call.range, "Argument count mismatch for `$name`: expected $count, found ${call.normalArguments.size}")
+                if (unknown.isEmpty()) report(call.range, "Argument count mismatch for `$name`: expected $count, found ${call.normalArguments.size}")
                 continue
             }
             call.normalArguments.zip(parameters).forEachIndexed { index, (source, parameter) ->
+                if (index in unknown) return@forEachIndexed
                 val range = call.normalArgumentRanges[index]
                 val argumentName = call.normalArgumentNames.getOrNull(index)
                 if (argumentName != null && argumentName != parameter.name) {
@@ -52,7 +59,8 @@ internal fun indexedCallDiagnostics(
                 } else {
                     val actual = (node as? P.ExpressionContext)?.let(infer)
                     if (!assignable(expected, actual))
-                        report(range, "Argument type mismatch for `$name` at #${index + 1}: expected `$expected`, found `${MCFPPLiteralTypes.diagnosticType(expected, actual)}`")
+                        report(range, "Argument type mismatch for `$name` at ${argumentDescription(parameter, index)} " +
+                            "(expected `$expected`, found `${MCFPPLiteralTypes.diagnosticType(expected, actual)}`)")
                 }
             }
         }

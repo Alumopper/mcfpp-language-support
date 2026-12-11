@@ -118,7 +118,8 @@ internal class MCFPPWorkspaceView(
         val byFile = linkedMapOf<Any, MCFPPDocumentAnalysis>()
         projectIndex.snapshot().fileAnalyses.values.forEach { byFile[it.physicalFile ?: it.uri] = it }
         openAnalyses().values.forEach { byFile[it.physicalFile ?: it.uri] = it }
-        return byFile.values.associateBy { it.uri }
+        // Run previews can open copies of project files in the configured build directory.
+        return byFile.values.filterNot { projectIndex.isBuildOutput(it.physicalFile) }.associateBy { it.uri }
     }
 
     private fun cachedWorkspaceSymbols(): List<MCFPPSymbol> {
@@ -188,6 +189,10 @@ internal class MCFPPWorkspaceView(
     }
 
     fun declarationsForDocument(analysis: MCFPPDocumentAnalysis): List<MCFPPSymbol> {
+        if (projectIndex.isBuildOutput(analysis.physicalFile)) {
+            return analysis.topLevelSymbols + analysis.typeMembers.values.flatten() +
+                workspaceSymbols().filter { it.isExternal }
+        }
         val project = projectIndex.sourceProject(analysis.uri) ?: return workspaceSymbols()
         return symbolCaches.projectDeclarations.computeIfAbsent(project) {
             val declarations = workspaceSymbols()
@@ -348,7 +353,10 @@ internal class MCFPPWorkspaceView(
         val prefix = line.substring(0, position.character.coerceIn(0, line.length))
         val match = NAMESPACE_QUALIFIER_AT_CURSOR.find(prefix) ?: return null
         val beforeQualifier = prefix.substring(0, match.range.first)
-        if (VARIABLE_PREFIX_AT_CURSOR.containsMatchIn(beforeQualifier)) return null
+        if (VARIABLE_PREFIX_AT_CURSOR.containsMatchIn(beforeQualifier) || typeContext &&
+            top.mcfpp.language.CompletionScope.isCallableParameterType(
+                analysis.text.substring(0, MCFPPTextChanges.positionToOffset(analysis.text,
+                    Position(position.line, match.range.first + match.value.indexOf(':') + 1))))) return null
         val qualifier = match.groupValues[1]
         if (beforeQualifier.trimEnd().lastOrNull() in setOf('(', '<', ',')) {
             if (!typeContext) return null

@@ -4,6 +4,21 @@ import top.mcfpp.antlr.mcfppParser
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.tree.ParseTree
 
+internal fun MCFPPDocumentAnalysis.callOccurrence(
+    token: org.antlr.v4.runtime.Token, qualifier: String?,
+    readonly: List<ParserRuleContext>, normal: List<ParserRuleContext>,
+    tokenRange: (org.antlr.v4.runtime.Token) -> org.eclipse.lsp4j.Range,
+    contextRange: (ParserRuleContext) -> org.eclipse.lsp4j.Range,
+): MCFPPReferenceOccurrence {
+    val range = tokenRange(token)
+    return MCFPPReferenceOccurrence(top.mcfpp.syntax.IdentifierSyntax.canonicalName(token.text), range,
+        enclosingTypeScopeId = innermostTypeScope(range.start)?.id,
+        enclosingFunctionScopeId = innermostFunctionScope(range.start)?.id, isCall = true,
+        namespaceQualifier = qualifier, readOnlyArguments = readonly.map { it.text },
+        normalArguments = normal.map { it.sourceText() }, readOnlyArgumentRanges = readonly.map(contextRange),
+        normalArgumentRanges = normal.map(contextRange))
+}
+
 internal val implicitLambdaParameterUse = Regex("\\bit\\b")
 
 internal fun scoreArithmeticType(operands: List<String>): String? =
@@ -16,19 +31,17 @@ internal fun mcfppParser.InlineLambdaContext.declaredLambdaResult(): String? =
         ?.type()?.typeBody()?.functionType()?.functionReturnType()?.text
 
 internal fun mcfppParser.NormalArgsContext?.argumentExpressions(): List<mcfppParser.ExpressionContext> =
-    this?.expressionList()?.expression() ?: this?.callArgumentList()?.callArgument()?.mapNotNull { it.expression() }.orEmpty()
+    this?.callArgumentList()?.callArgument()?.mapNotNull { it.expression() }.orEmpty()
 
 internal fun mcfppParser.NormalArgsContext?.argumentNames(): List<String?> =
-    this?.expressionList()?.expression()?.map { null }
-        ?: this?.callArgumentList()?.callArgument()?.filter { it.expression() != null }
-            ?.map { if (it.ASSIGNMENT() != null) it.Identifier()?.text else null }.orEmpty()
+    this?.callArgumentList()?.callArgument()?.filter { it.expression() != null }
+        ?.map { it.Identifier()?.text }.orEmpty()
 
 internal fun mcfppParser.NormalArgsContext?.argumentNodes(): List<ParserRuleContext> =
-    this?.expressionList()?.expression() ?: this?.callArgumentList()?.callArgument()
-        ?.mapNotNull { it.inlineLambda() ?: it.expression() }.orEmpty()
+    argumentExpressions()
 
 internal fun mcfppParser.NormalArgsContext?.argumentNodeNames(): List<String?> =
-    this?.callArgumentList()?.callArgument()?.map { if (it.ASSIGNMENT() != null) it.Identifier()?.text else null }.orEmpty()
+    argumentNames()
 
 internal fun mcfppParser.FunctionCallContext?.trailingLambda(): mcfppParser.InlineLambdaContext? {
     if (this == null) return null

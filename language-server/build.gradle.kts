@@ -99,7 +99,7 @@ val generateEntityEditorApi by tasks.registering(JavaExec::class) {
     outputs.file(output)
 }
 
-abstract class EntitySchemaSources @Inject constructor(
+abstract class StdlibEditorSources @Inject constructor(
     private val archives: ArchiveOperations,
     private val files: FileSystemOperations,
 ) : DefaultTask() {
@@ -108,29 +108,37 @@ abstract class EntitySchemaSources @Inject constructor(
 
     @TaskAction
     fun generate() {
-        val prefix = "stdlib/src/main/mcfpp/minecraft/entity/"
+        val prefix = "stdlib/src/main/mcfpp/"
         val editor = destination.get().asFile.resolve("editor")
-        val schemaDirectory = editor.resolve("stdlib-sources/entity-schema")
+        val sourceDirectory = editor.resolve("stdlib-sources/library")
         files.sync {
             from(archives.zipTree(stdlib.singleFile)) {
                 include("$prefix**/*.mcfpp")
                 eachFile { path = path.removePrefix(prefix) }
                 includeEmptyDirs = false
             }
-            into(schemaDirectory)
+            into(sourceDirectory)
         }
-        editor.mkdirs()
+        val paths = sourceDirectory.walkTopDown().filter { it.isFile }
+            .map { it.relativeTo(sourceDirectory).invariantSeparatorsPath }.sorted().toList()
         editor.resolve("entity-schema-sources.txt").bufferedWriter().use { writer ->
-            schemaDirectory.walkTopDown().filter { it.isFile }
-                .map { it.relativeTo(schemaDirectory).invariantSeparatorsPath }
-                .sorted().forEach { writer.appendLine(it) }
+            paths.filter { it.startsWith("minecraft/entity/") }.forEach { writer.appendLine("library/$it") }
+        }
+        val namespaceDeclaration = Regex("""^\s*namespace[ \t]+([\w.]+)""", RegexOption.MULTILINE)
+        editor.resolve("stdlib-source-index.txt").bufferedWriter().use { writer ->
+            for (path in paths) {
+                val parent = path.substringBeforeLast('/', "").replace('/', '.').lowercase()
+                val namespace = namespaceDeclaration.find(sourceDirectory.resolve(path).readText())?.groupValues?.get(1)
+                    ?: if (parent.isEmpty()) "mcfpp" else "mcfpp.$parent"
+                writer.appendLine("$namespace\tlibrary/$path")
+            }
         }
     }
 }
 
-val entitySchemaSources by tasks.registering(EntitySchemaSources::class) {
+val stdlibEditorSources by tasks.registering(StdlibEditorSources::class) {
     stdlib.from(stdlibSources)
-    destination.set(layout.buildDirectory.dir("generated-entity-schema-sources"))
+    destination.set(layout.buildDirectory.dir("generated-stdlib-editor-sources"))
 }
 
 tasks.processResources {
@@ -138,7 +146,7 @@ tasks.processResources {
     inputs.files(editorMetadata)
     from(layout.buildDirectory.dir("generated-entity-api")) { include("editor/entity-builtins.mcfpp") }
     from({ zipTree(editorMetadata.get().singleFile) }) { exclude("META-INF/MANIFEST.MF") }
-    from(entitySchemaSources.flatMap { it.destination })
+    from(stdlibEditorSources.flatMap { it.destination })
 }
 
 fun ShadowJar.configureServerShadowJar(fileName: String, includeStdlibIndex: Boolean) {

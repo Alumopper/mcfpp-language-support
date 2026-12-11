@@ -7,7 +7,9 @@ import static top.mcfpp.language.shader.GlslLexer.Token;
 
 /** Recursive descent with statement and declaration recovery for incomplete editor buffers. */
 public final class GlslParser {
-    public record Problem(int start, int end, String message) {}
+    public record Problem(int start, int end, String message, boolean unresolvedName) {
+        public Problem(int start, int end, String message) { this(start, end, message, false); }
+    }
     public record Symbol(String name, String type, String signature, String category, int offset) {}
     public record Port(String direction, String name, String type, Integer location, int start, int end) {}
     private record Scope(int start, int end, List<Symbol> symbols) {}

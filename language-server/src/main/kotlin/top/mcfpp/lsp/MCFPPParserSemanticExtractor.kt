@@ -1,12 +1,9 @@
 package top.mcfpp.lsp
 
 import top.mcfpp.syntax.IdentifierSyntax
-import org.antlr.v4.runtime.BaseErrorListener
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.ParserRuleContext
-import org.antlr.v4.runtime.RecognitionException
-import org.antlr.v4.runtime.Recognizer
 import org.antlr.v4.runtime.Token
 import org.antlr.v4.runtime.tree.ParseTreeWalker
 import org.antlr.v4.runtime.tree.TerminalNode
@@ -19,6 +16,8 @@ import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.antlr.mcfppParserBaseListener
 import top.mcfpp.language.ContextBuiltins
+import top.mcfpp.syntax.SourceParser
+import top.mcfpp.syntax.SourcePositions
 
 enum class MCFPPScopeKind {
     TYPE,
@@ -62,31 +61,13 @@ data class MCFPPParserSemanticData(
     val scopeRegions: List<MCFPPScopeRegion>,
     val diagnostics: List<Diagnostic>,
     val compilationUnit: mcfppParser.CompilationUnitContext? = null,
-    val commandText: Map<Int, List<Range>> = emptyMap()
+    val commandText: Map<Int, List<Range>> = emptyMap(),
+    val recoveryRanges: List<Range> = emptyList(),
+    val sourcePositions: SourcePositions? = null
 )
 
 object MCFPPParserSemanticExtractor {
     private data class ParserDiagnosticKey(val line: Int, val character: Int, val message: String)
-
-    private class LineMap(text: String) {
-        private val textLength = text.length
-        private val starts = buildList {
-            add(0)
-            text.forEachIndexed { index, char -> if (char == '\n') add(index + 1) }
-        }.toIntArray()
-
-        fun position(offset: Int): Position {
-            val bounded = offset.coerceIn(0, textLength)
-            var low = 0
-            var high = starts.size
-            while (low < high) {
-                val middle = (low + high) ushr 1
-                if (starts[middle] <= bounded) low = middle + 1 else high = middle
-            }
-            val line = (low - 1).coerceAtLeast(0)
-            return Position(line, bounded - starts[line])
-        }
-    }
 
     fun extract(uri: String, text: String): MCFPPParserSemanticData =
         extractNormalized(uri, text.replace("\r\n", "\n"))
@@ -95,28 +76,8 @@ object MCFPPParserSemanticExtractor {
         uri: String, normalizedText: String, checkCurrent: (() -> Unit)? = null
     ): MCFPPParserSemanticData {
         val diagnostics = mutableListOf<Diagnostic>()
-        val lineMap = LineMap(normalizedText)
-        val errorListener = object : BaseErrorListener() {
-            override fun syntaxError(
-                recognizer: Recognizer<*, *>?,
-                offendingSymbol: Any?,
-                line: Int,
-                charPositionInLine: Int,
-                msg: String,
-                e: RecognitionException?
-            ) {
-                val token = offendingSymbol as? Token
-                diagnostics += Diagnostic(
-                    diagnosticRange(lineMap, line, charPositionInLine, offendingSymbol),
-                    msg,
-                    DiagnosticSeverity.Error,
-                    "mcfpp"
-                )
-            }
-        }
         val lexer = mcfppLexer(CharStreams.fromString(normalizedText))
         lexer.removeErrorListeners()
-        lexer.addErrorListener(errorListener)
         val tokens = if (checkCurrent == null) CommonTokenStream(lexer) else object : CommonTokenStream(lexer) {
             private var lookups = 0
 
@@ -125,42 +86,38 @@ object MCFPPParserSemanticExtractor {
                 return super.LT(k)
             }
         }
-        val parser = mcfppParser(tokens).apply {
-            enableEditorRecovery()
-            removeErrorListeners()
-            addErrorListener(errorListener)
+        val parsed = SourceParser.parse(tokens, SourceParser.Mode.EDITOR)
+        val lineMap = parsed.positions()
+        diagnostics += parsed.problems().map { problem ->
+            Diagnostic(lineMap.range(problem.span()), problem.message(), DiagnosticSeverity.Error, "mcfpp")
+                .apply { setCode("mcfpp.${problem.code()}") }
         }
         val collector = SemanticCollector(uri, normalizedText, diagnostics, lineMap)
-        val compilationUnit = parser.compilationUnit()
+        val compilationUnit = parsed.root()
         checkCurrent?.invoke()
         if (diagnostics.isNotEmpty()) {
-            diagnostics += removedReferenceDiagnostics(tokens.tokens) { token ->
-                diagnosticRange(lineMap, token.line, token.charPositionInLine, token)
-            }
+            diagnostics += removedReferenceDiagnostics(parsed.tokens()) { lineMap.range(lineMap.span(it)) }
         }
         ParseTreeWalker.DEFAULT.walk(collector, compilationUnit)
-        return MCFPPEnumSemantics.withDataTypes(collector.build(
+        val symbols = MCFPPEnumSemantics.withDataTypes(collector.build(
             diagnostics.distinctBy { ParserDiagnosticKey(it.range.start.line, it.range.start.character, it.message) }
-        ), compilationUnit).copy(compilationUnit = compilationUnit, commandText = commandTextRanges(tokens.tokens, lineMap::position))
-    }
-
-    private fun diagnosticRange(lineMap: LineMap, line: Int, character: Int, offendingSymbol: Any?): Range {
-        val token = offendingSymbol as? Token
-        if (token != null && token.startIndex >= 0 && token.stopIndex >= token.startIndex) {
-            return Range(
-                lineMap.position(token.startIndex),
-                lineMap.position(token.stopIndex + 1)
-            )
-        }
-        val start = Position((line - 1).coerceAtLeast(0), character.coerceAtLeast(0))
-        return Range(start, Position(start.line, start.character + 1))
+        ), compilationUnit)
+        val fallback = incompleteFunctionNames(uri, parsed, symbols.symbols)
+        return symbols.copy(symbols = symbols.symbols + fallback, compilationUnit = compilationUnit,
+            sourcePositions = parsed.positions(),
+            commandText = commandTextRanges(parsed.tokens(), lineMap::codePointPosition),
+            recoveryRanges = parsed.problems().filter {
+                it.code() == "unterminated" || it.message() == "Expected an expression" ||
+                    it.message() == "Expected a member name"
+            }
+                .map { lineMap.range(it.affected()) })
     }
 
     private class SemanticCollector(
         private val uri: String,
         private val text: String,
         private val diagnostics: MutableList<Diagnostic>,
-        private val lineMap: LineMap
+        private val lineMap: SourcePositions
     ) : mcfppParserBaseListener() {
         private data class ScopeFrame(
             val ctx: ParserRuleContext,
@@ -544,11 +501,14 @@ object MCFPPParserSemanticExtractor {
         ) {
             if (part == null && macroHeader == null) return
             val nameToken = macroHeader?.name ?: part?.getToken(mcfppParser.Identifier, 0)?.symbol ?: return
+            if (nameToken.tokenIndex < 0) return
             markDeclaration(nameToken)
             val effectiveReceiverType = macroHeader?.receiverType ?: receiverType
             val currentType = currentTypeName()
             val returnType = if (part?.typePredicate() != null) "bool" else macroHeader?.returnType ?: part?.functionReturnType()?.text?.trim()
             val kind = if (currentType != null || effectiveReceiverType != null) SymbolKind.Method else SymbolKind.Function
+            val completeSignature = (macroHeader?.parameters ?: part?.functionParams())
+                ?.normalParams()?.RPAREN()?.symbol?.tokenIndex?.let { it >= 0 } == true
             val symbol = recordSymbol(
                 declarationToken = nameToken,
                 name = IdentifierSyntax.canonicalName(nameToken.text),
@@ -556,7 +516,7 @@ object MCFPPParserSemanticExtractor {
                 detail = returnType,
                 typeName = returnType,
                 receiverType = effectiveReceiverType,
-                topLevel = currentType == null && effectiveReceiverType == null,
+                topLevel = completeSignature && currentType == null && effectiveReceiverType == null,
                 containerName = currentType,
                 fullRange = contextRange(ownerCtx),
                 parameters = extractFunctionParameters(macroHeader?.parameters ?: part?.functionParams()),
@@ -567,7 +527,7 @@ object MCFPPParserSemanticExtractor {
                 typeParameters = macroHeader?.typeParameters.orEmpty(), predicateSyntax = part?.typePredicate(), predicateBody = ownerCtx
             )
             val memberOwner = effectiveReceiverType ?: currentType
-            if (memberOwner != null) {
+            if (memberOwner != null && completeSignature) {
                 typeMembers.getOrPut(memberOwner) { mutableListOf() }.add(symbol)
             }
             functionStack.addLast(createScopeFrame(ownerCtx, MCFPPScopeKind.FUNCTION, symbol.name))
@@ -722,6 +682,7 @@ object MCFPPParserSemanticExtractor {
                 typeMembers.getOrPut(currentType) { mutableListOf() }.add(symbol)
             }
         }
+        private fun nullableParameterSuffix(ctx: ParserRuleContext) = if (ctx is mcfppParser.ParameterContext && ctx.QUEST() != null) "?" else ""
         private fun recordParameter(ctx: ParserRuleContext, isReadOnly: Boolean) {
             val nameToken = ctx.getToken(mcfppParser.Identifier, 0)?.symbol ?: return
             markDeclaration(nameToken)
@@ -729,7 +690,7 @@ object MCFPPParserSemanticExtractor {
             val entry = lambda?.let { ContextBuiltins.entryBefore(text, it.start.startIndex) }
             val declaredType = ctx.getRuleContext(mcfppParser.TypeContext::class.java, 0)
             val callback = ctx is mcfppParser.LambdaParameterContext
-            val typeName = declaredType?.text?.trim() ?: when {
+            val typeName = declaredType?.text?.trim()?.let { it + nullableParameterSuffix(ctx) } ?: when {
                 isReadOnly -> "Type"
                 callback && entry != null -> blockStack.lastOrNull()?.name?.removePrefix("context:")
                 callback -> lambda?.let(::referenceReadType)
@@ -786,9 +747,10 @@ object MCFPPParserSemanticExtractor {
             readOnly: Boolean
         ): List<MCFPPFunctionParameter> = contexts.mapNotNull { parameter ->
             val typeName = parameter.getRuleContext(mcfppParser.TypeContext::class.java, 0)?.text?.trim()?.takeIf { it.isNotEmpty() }
-                ?: if (readOnly) "Type" else return@mapNotNull null
+                ?.let { it + nullableParameterSuffix(parameter) } ?: if (readOnly) "Type" else return@mapNotNull null
             val name = parameter.getToken(mcfppParser.Identifier, 0)?.text?.let(IdentifierSyntax::canonicalName) ?: return@mapNotNull null
-            val defaultValue = parameter.getRuleContext(mcfppParser.ValueContext::class.java, 0)?.text?.trim()?.takeIf { it.isNotEmpty() }
+            val defaultValue = parameter.getRuleContext(mcfppParser.ExpressionContext::class.java, 0)
+                ?.let(lineMap::span)?.let { text.substring(it.start(), it.end()) }?.trim()?.takeIf { it.isNotEmpty() }
             MCFPPFunctionParameter(
                 name = name,
                 typeName = typeName,
@@ -1003,7 +965,7 @@ object MCFPPParserSemanticExtractor {
             if (ctx.lambdaParameterList() != null) return
             val body = ctx.lambdaBody() ?: return
             if (!implicitLambdaParameterUse.containsMatchIn(body.text)) return
-            val range = Range(lineMap.position(ctx.start.startIndex), lineMap.position(ctx.start.stopIndex + 1))
+            val range = tokenRange(ctx.start)
             symbols += MCFPPSymbol(uri, "it", SymbolKind.Variable, range,
                 containerName = currentFunctionName(), enclosingFunctionScopeId = currentBlockScopeId(),
                 isParameter = true, isSynthetic = true, isContextProvider = entry != null, hasProvisionalCallbackType = entry == "forEach",
@@ -1093,17 +1055,11 @@ object MCFPPParserSemanticExtractor {
         }
 
         private fun contextRange(ctx: ParserRuleContext): Range {
-            val stopToken = ctx.stop ?: ctx.start
-            return Range(
-                lineMap.position(ctx.start.startIndex),
-                lineMap.position(stopToken.stopIndex + 1)
-            )
+            return lineMap.range(lineMap.span(ctx))
         }
 
         private fun tokenRange(token: Token): Range {
-            val start = lineMap.position(token.startIndex)
-            val end = lineMap.position(token.stopIndex + 1)
-            return Range(start, end)
+            return lineMap.range(lineMap.span(token))
         }
 
     }

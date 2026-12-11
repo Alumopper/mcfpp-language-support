@@ -147,9 +147,15 @@ public final class McfppNodeService implements Disposable {
                 throw new IOException("Unexpected formatter response");
             }
             if (!result.get("ok").getAsBoolean()) {
-                throw new IOException(result.get("error").getAsString());
+                String message = result.get("error").getAsString();
+                if (result.has("invalidSource") && result.get("invalidSource").getAsBoolean()) {
+                    throw new InvalidSourceException(message);
+                }
+                throw new IOException(message);
             }
             return result;
+        } catch (InvalidSourceException error) {
+            throw error;
         } catch (Exception e) {
             stopProcess();
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -262,6 +268,10 @@ public final class McfppNodeService implements Disposable {
         disposed = true;
         stopProcess();
         io.shutdownNow();
+    }
+
+    static final class InvalidSourceException extends IOException {
+        InvalidSourceException(String message) { super(message); }
     }
 
     static final class FormatterUnavailableException extends IOException {

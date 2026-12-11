@@ -13,12 +13,14 @@ import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess;
 import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
+import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.testFramework.IndexingTestUtil;
 import com.intellij.testFramework.fixtures.BasePlatformTestCase;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.Range;
 import top.mcfpp.intellij.lsp.McfppLspDiagnosticsSupport;
+import top.mcfpp.language.ReferenceDiagnostics;
 import java.util.Arrays;
 import java.util.List;
 
@@ -298,16 +300,26 @@ public final class McfppEditingEnhancementsTest extends BasePlatformTestCase {
         holder.runAnnotatorWithContext(myFixture.getFile().findElementAt(offset), (element, annotations) ->
                 support.createAnnotation(annotations, undefined, TextRange.from(offset, 7), List.of()));
         assertEquals(1, holder.size());
+        assertEquals(ProblemHighlightType.LIKE_UNKNOWN_SYMBOL, holder.get(0).getHighlightType());
         myFixture.disableInspections(new McfppUnresolvedReferenceInspection());
         // Run the annotation builder in its normal PSI context.
         holder.runAnnotatorWithContext(myFixture.getFile().findElementAt(offset), (element, annotations) ->
                 support.createAnnotation(annotations, undefined, TextRange.from(offset, 7), List.of()));
         assertEquals(2, holder.size());
+        assertEquals(ProblemHighlightType.LIKE_UNKNOWN_SYMBOL, holder.get(1).getHighlightType());
         myFixture.enableInspections(McfppUnresolvedReferenceInspection.class);
         undefined.setCode("mcfpp.some-other-diagnostic");
         holder.runAnnotatorWithContext(myFixture.getFile().findElementAt(offset), (element, annotations) ->
                 support.createAnnotation(annotations, undefined, TextRange.from(offset, 7), List.of()));
         assertEquals(3, holder.size());
+        assertNotSame(ProblemHighlightType.LIKE_UNKNOWN_SYMBOL, holder.get(2).getHighlightType());
+        for (var code : List.of(ReferenceDiagnostics.UNKNOWN_MEMBER, ReferenceDiagnostics.UNKNOWN_ANNOTATION,
+                ReferenceDiagnostics.UNKNOWN_ARGUMENT)) {
+            undefined.setCode(code);
+            assertEquals(ProblemHighlightType.LIKE_UNKNOWN_SYMBOL, support.getSpecialHighlightType(undefined));
+        }
+        undefined.setSeverity(DiagnosticSeverity.Warning);
+        assertNull(support.getSpecialHighlightType(undefined));
     }
 
     public void testCreateFunctionUsesConfiguredIndentAndCanBeUndone() {

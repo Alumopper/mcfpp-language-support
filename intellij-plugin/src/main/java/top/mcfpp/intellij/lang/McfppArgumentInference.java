@@ -17,7 +17,7 @@ final class McfppArgumentInference {
     );
     private static final Set<String> RESERVED = Set.of(
             "as", "break", "const", "constructor", "continue", "data", "do", "else", "enum", "execute",
-            "false", "for", "from", "func", "global", "if", "import", "namespace", "null", "object",
+            "false", "for", "from", "func", "global", "if", "import", "namespace", "new", "null", "object",
             "return", "store", "super", "this", "true", "try", "typealias", "var", "while"
     );
 

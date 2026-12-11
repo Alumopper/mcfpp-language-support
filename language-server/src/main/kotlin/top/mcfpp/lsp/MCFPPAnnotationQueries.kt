@@ -116,7 +116,7 @@ internal class MCFPPAnnotationQueries(private val workspace: MCFPPWorkspaceView,
     fun diagnostics(analysis: MCFPPDocumentAnalysis): List<Diagnostic> = AnnotationSyntax.issues(syntax(analysis), visibleAnnotations(analysis), true)
         .map { issue ->
             Diagnostic(analysis.annotationRange(issue.start(), issue.end()), issue.message(), DiagnosticSeverity.Error, "mcfpp")
-                .apply { setCode("mcfpp.annotation") }
+                .apply { setCode(if (issue.unresolvedName()) top.mcfpp.language.ReferenceDiagnostics.UNKNOWN_ANNOTATION else "mcfpp.annotation") }
         }
 
     fun runnables(analysis: MCFPPDocumentAnalysis): List<MCFPPRunnable> {

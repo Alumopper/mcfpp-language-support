@@ -80,7 +80,7 @@ class MCFPPLanguageServerTest {
         try {
             server.connect(RecordingLanguageClient(oldDiagnostics) { params ->
                 if (params.uri != uri) false
-                else if (params.diagnostics.any { "Undefined symbol `fromUpdatedJar`" == it.message }) true
+                else if (params.diagnostics.any { "Type `string` has no member `fromUpdatedJar`" == it.message }) true
                 else {
                     if (params.diagnostics.none { it.severity == DiagnosticSeverity.Error }) newDiagnostics.countDown()
                     false
@@ -1054,7 +1054,7 @@ class MCFPPLanguageServerTest {
             service.didOpen(DidOpenTextDocumentParams(TextDocumentItem(uri, "mcfpp", 1, text)))
             assertTrue(analyzed.await(5, TimeUnit.SECONDS), "Document analysis did not finish")
             assertTrue(
-                publishedDiagnostics.get().any { it.message.contains("Undefined symbol `value`") },
+                publishedDiagnostics.get().any { it.message == "Type `Leaf` has no member `value`" },
                 "Diagnostics: ${publishedDiagnostics.get().map { it.message }}"
             )
 
@@ -1185,7 +1185,9 @@ class MCFPPLanguageServerTest {
             assertTrue(analyzed.await(5, TimeUnit.SECONDS), "Document analysis did not finish")
             val messages = publishedDiagnostics.get().map { it.message }
 
-            assertTrue("Undefined symbol `missing`" in messages, "Diagnostics: $messages")
+            val member = publishedDiagnostics.get().single { "`missing`" in it.message }
+            assertEquals("Type `Item` has no member `missing`", member.message)
+            assertEquals(top.mcfpp.language.ReferenceDiagnostics.UNKNOWN_MEMBER, member.code.left)
             assertTrue("Undefined symbol `sample:absent`" in messages, "Diagnostics: $messages")
             assertTrue(publishedDiagnostics.get().filter { it.message.startsWith("Undefined symbol `") }
                 .all { it.code?.left == "mcfpp.undefined-symbol" })

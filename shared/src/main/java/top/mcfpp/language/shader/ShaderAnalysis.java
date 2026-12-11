@@ -119,7 +119,7 @@ public final class ShaderAnalysis {
         return parsed.unresolvedVariables().stream()
                 .filter(token -> !known.contains(token.text()) && !token.text().startsWith("gl_"))
                 .filter(token -> !preprocessed.macroUses().contains(token.start()))
-                .map(token -> new Problem(token.start(), token.end(), "Undefined GLSL variable '" + token.text() + "'"))
+                .map(token -> new Problem(token.start(), token.end(), "Undefined GLSL variable '" + token.text() + "'", true))
                 .distinct().toList();
     }
 

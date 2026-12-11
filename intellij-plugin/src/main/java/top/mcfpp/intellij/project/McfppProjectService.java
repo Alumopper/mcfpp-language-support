@@ -65,7 +65,7 @@ public final class McfppProjectService implements Disposable {
         if (directory != null) synchronize(directory, false);
     }
 
-    /** Import the JVM classpath of the nested MCFPP project owning an opened source file. */
+    /** Configure the nested MCFPP project owning an opened source file. */
     public void openedInCollection(VirtualFile file) {
         if (!file.isInLocalFileSystem() || project.getBasePath() == null) return;
         Path base = Path.of(project.getBasePath());
@@ -77,9 +77,47 @@ public final class McfppProjectService implements Disposable {
             Path config = ProjectConfiguration.find(path);
             if (config == null || !config.startsWith(base) || !config.endsWith("mcfpp.toml")) return;
             try {
-                if (ProjectConfiguration.read(config).mniEnabled() && nestedImports.add(config.getParent()))
-                    synchronize(config.getParent(), true);
+                var configuration = ProjectConfiguration.read(config);
+                if (configuration.mniEnabled()) {
+                    if (nestedImports.add(configuration.root())) synchronize(configuration.root(), true);
+                } else if (path.equals(config) || path.startsWith(configuration.sourcePath()) ||
+                        path.startsWith(configuration.root().resolve("src/test/mcfpp"))) {
+                    var enclosing = ProjectConfiguration.find(configuration.root().getParent());
+                    if (enclosing != null && configuration.root().startsWith(ProjectConfiguration.read(enclosing).targetPath())) return;
+                    ApplicationManager.getApplication().invokeLater(
+                            () -> excludeBuildOutput(configuration), project.getDisposed());
+                }
             } catch (Exception error) { McfppNotifications.error(project, error.getMessage()); }
+        });
+    }
+
+    void excludeBuildOutput(ProjectConfiguration config) {
+        Path output = config.targetPath();
+        if (output.equals(config.root()) || !output.startsWith(config.root()) ||
+                config.sourcePath().startsWith(output) || config.dataPath().startsWith(output) ||
+                config.assetsPath().startsWith(output) || config.root().resolve("src/test/mcfpp").startsWith(output)) return;
+        VirtualFile directory = LocalFileSystem.getInstance().findFileByNioFile(config.root());
+        if (directory == null) return;
+        var index = ProjectFileIndex.getInstance(project);
+        var module = index.getModuleForFile(directory);
+        var contentRoot = index.getContentRootForFile(directory);
+        if (module == null || contentRoot == null) return;
+        Path outputInVfs = directory.toNioPath().resolve(config.root().relativize(output));
+        String outputUrl = VfsUtilCore.pathToUrl(outputInVfs.toString());
+        WriteAction.run(() -> {
+            var roots = ModuleRootManager.getInstance(module).getModifiableModel();
+            try {
+                for (var entry : roots.getContentEntries()) {
+                    if (contentRoot.equals(entry.getFile()) && entry.getExcludeFolderUrls().stream()
+                            .noneMatch(url -> VfsUtilCore.isEqualOrAncestor(url, outputUrl))) {
+                        entry.addExcludeFolder(outputUrl);
+                        roots.commit();
+                        return;
+                    }
+                }
+            } finally {
+                if (!roots.isDisposed()) roots.dispose();
+            }
         });
     }
     private void synchronize(Path directory, boolean nested) {

@@ -207,6 +207,7 @@ internal fun ParserRuleContext.resourceKind(): String? {
     val parameter = this as? mcfppParser.ParameterContext ?: return null
     if (parameter.type()?.text != "string") return null
     val annotation = parameter.annotation().singleOrNull { it.id?.text == "Resource" } ?: return null
-    val source = annotation.annotationArgs()?.value()?.singleOrNull()?.LineString()?.text ?: return null
+    val expression = annotation.annotationArgs()?.expressionList()?.expression()?.singleOrNull() ?: return null
+    val source = top.mcfpp.language.AnnotationSyntax.literalValue(expression)?.LineString()?.text ?: return null
     return MCFPPResourceQueries.stringContents(source)?.takeIf(RESOURCE_KIND::matches)?.let(PackResources::resourceKind)
 }

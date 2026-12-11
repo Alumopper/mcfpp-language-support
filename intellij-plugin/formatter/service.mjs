@@ -100,7 +100,8 @@ else {
       const result = await handle(request);
       process.stdout.write(JSON.stringify({ id: request.id, ok: true, ...result }) + '\n');
     } catch (error) {
-      process.stdout.write(JSON.stringify({ id: request?.id, ok: false, error: error.message }) + '\n');
+      const invalidSource = request?.operation === 'format' && error instanceof SyntaxError && Array.isArray(error.diagnostics);
+      process.stdout.write(JSON.stringify({ id: request?.id, ok: false, error: error.message, invalidSource }) + '\n');
     }
   }
 }

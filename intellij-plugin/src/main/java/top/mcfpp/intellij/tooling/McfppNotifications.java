@@ -9,14 +9,22 @@ public final class McfppNotifications {
     private static final com.intellij.openapi.util.Key<Notification> RESOURCE_WARNING=com.intellij.openapi.util.Key.create("mcfpp.render.resources.warning");
     private McfppNotifications() {}
     public static void error(Project project, String message) {
+        notifyError(project, message, true);
+    }
+    public static void sourceError(Project project, String message) {
+        notifyError(project, message, false);
+    }
+    private static void notifyError(Project project, String message, boolean offerSettings) {
         if (project.isDisposed()) return;
         if (message.equals(project.getUserData(LAST_ERROR))) return;
         project.putUserData(LAST_ERROR,message);
-        NotificationGroupManager.getInstance().getNotificationGroup("MCFPP")
-            .createNotification("MCFPP", message, NotificationType.ERROR)
-            .addAction(NotificationAction.createSimple("Configure MCFPP", () ->
-                ShowSettingsUtil.getInstance().showSettingsDialog(project, McfppSettingsConfigurable.class)))
-            .notify(project);
+        var notification = NotificationGroupManager.getInstance().getNotificationGroup("MCFPP")
+            .createNotification("MCFPP", message, NotificationType.ERROR);
+        if (offerSettings) {
+            notification.addAction(NotificationAction.createSimple("Configure MCFPP", () ->
+                ShowSettingsUtil.getInstance().showSettingsDialog(project, McfppSettingsConfigurable.class)));
+        }
+        notification.notify(project);
     }
     public static void clear(Project project) { project.putUserData(LAST_ERROR,null); }
     /** Called off the UI thread: a game JAR may contain thousands of ZIP entries. */

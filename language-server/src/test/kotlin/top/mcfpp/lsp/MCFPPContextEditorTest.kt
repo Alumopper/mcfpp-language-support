@@ -206,7 +206,11 @@ class MCFPPContextEditorTest {
         """.trimIndent()
         check(source) { _, _, diagnostics ->
             assertTrue(diagnostics.any { "cannot escape" in it.message }, diagnostics.toString())
-            assertTrue(diagnostics.any { "has no member `executor`" in it.message }, diagnostics.toString())
+            val member = diagnostics.single { "`executor`" in it.message }
+            assertEquals("Context `PosContext` has no member `executor`", member.message)
+            assertEquals(top.mcfpp.language.ReferenceDiagnostics.UNKNOWN_MEMBER, member.code.left)
+            assertEquals(position(source, "executor", ""), member.range.start)
+            assertEquals(position(source, "executor"), member.range.end)
             assertTrue(diagnostics.any { it.range.start.line == 4 && it.severity == DiagnosticSeverity.Error }, diagnostics.toString())
         }
     }
@@ -226,6 +230,22 @@ class MCFPPContextEditorTest {
             val errors = diagnostics.filter { it.severity == DiagnosticSeverity.Error }
             assertEquals(2, errors.size, errors.toString())
             assertTrue(errors.all { "Missing context `space: PosContext`" in it.message }, errors.toString())
+        }
+    }
+
+    @Test fun `misspelled context arguments get one diagnostic at their name`() {
+        val source = """
+            context(space: PosContext) func probe() {}
+            func main() {
+                withCurrentCtx { provided -> probe(spcae = provided) }
+            }
+        """.trimIndent()
+        check(source) { _, _, diagnostics ->
+            val issue = diagnostics.filter { it.severity == DiagnosticSeverity.Error }.single()
+            assertEquals(top.mcfpp.language.ReferenceDiagnostics.UNKNOWN_ARGUMENT, issue.code.left)
+            assertEquals("Unknown argument `spcae` for `probe`. Available parameters: `space`.", issue.message)
+            assertEquals(position(source, "spcae", ""), issue.range.start)
+            assertEquals(position(source, "spcae"), issue.range.end)
         }
     }
 }

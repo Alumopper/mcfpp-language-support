@@ -29,8 +29,12 @@ internal class MCFPPNavigationHandler(private val workspace: MCFPPWorkspaceView)
         }
         val target = workspace.resolveSymbolAt(params, analysis)
         val locations = target?.let { symbol ->
-            if (!symbol.isExternal || symbol.uri.endsWith(".mcfpp")) MCFPPValueMembers.resolveDeclaration(symbol.location())
-            else symbol.nativeImplementation?.let(MCFPPValueMembers::resolveImplementation)
+            when {
+                !symbol.isExternal || symbol.uri.endsWith(".mcfpp") -> MCFPPValueMembers.resolveDeclaration(symbol.location())
+                symbol.nativeImplementation != null -> MCFPPValueMembers.resolveImplementation(symbol.nativeImplementation)
+                symbol.isStdlib -> MCFPPStdlibSourceNavigation.definition(symbol, analysis.targetVersion)
+                else -> null
+            }
         } ?: return Either.forLeft(emptyList())
         val origin = analysis.wordRange(params.position)
         return if (linkSupport && origin != null) {

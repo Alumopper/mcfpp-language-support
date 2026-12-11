@@ -63,9 +63,9 @@ internal object MCFPPVectors {
         if (!VectorTypes.nativeOperations(version)) return listOf(error(call, "Vector constructors require Minecraft 26.3 or later"))
         val vector = VectorTypes.parse(name)!!
         val arguments = call.arguments()
-        if (arguments.readOnlyArgs() != null || arguments.normalArgs().callArgumentList() != null)
+        if (arguments.readOnlyArgs() != null || arguments.normalArgs().argumentNames().any { it != null })
             return listOf(error(call, "Vector constructors require positional arguments"))
-        val elements = arguments.normalArgs().expressionList()?.expression().orEmpty()
+        val elements = arguments.normalArgs().argumentExpressions()
         if (elements.size != vector.dimension()) return listOf(error(call, "$name requires ${vector.dimension()} components"))
         return elements.mapNotNull { element ->
             val type = infer(element)?.let(MCFPPLiteralTypes::widen) ?: return@mapNotNull null

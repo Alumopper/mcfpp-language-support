@@ -1,20 +1,32 @@
 package top.mcfpp.intellij.lsp;
 
 import com.intellij.codeInsight.intention.IntentionAction;
+import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.lang.annotation.AnnotationHolder;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.platform.lsp.api.customization.LspDiagnosticsSupport;
 import org.eclipse.lsp4j.Diagnostic;
+import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.jetbrains.annotations.NotNull;
 import top.mcfpp.intellij.lang.McfppUnresolvedReferenceInspection;
 import top.mcfpp.intellij.lang.McfppCreateFunctionIntention;
 import top.mcfpp.intellij.lang.McfppCreateTypeIntention;
 import top.mcfpp.intellij.lang.McfppAddImportIntention;
+import top.mcfpp.language.ReferenceDiagnostics;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Adds IntelliJ intentions to diagnostics supplied by the language server. */
 public final class McfppLspDiagnosticsSupport extends LspDiagnosticsSupport {
+    @Override public ProblemHighlightType getSpecialHighlightType(@NotNull Diagnostic diagnostic) {
+        var code = diagnostic.getCode();
+        if (diagnostic.getSeverity() == DiagnosticSeverity.Error && code != null && code.isLeft() &&
+                ReferenceDiagnostics.isUnresolved(code.getLeft())) {
+            return ProblemHighlightType.LIKE_UNKNOWN_SYMBOL;
+        }
+        return super.getSpecialHighlightType(diagnostic);
+    }
+
     @Override public void createAnnotation(@NotNull AnnotationHolder holder, @NotNull Diagnostic diagnostic,
                                           @NotNull TextRange range, @NotNull List<? extends IntentionAction> fixes) {
         var code = diagnostic.getCode();

@@ -118,8 +118,10 @@ class MinecraftShaderEditorTest {
             }
         """.trimIndent()
         val file = put("assets/test/shaders/core/missing.fsh", source)
+        val undefined = open(file, source).diagnostics()
         assertEquals(setOf("unknownInBranch", "local", "later", "typo"),
-            open(file, source).diagnostics().map { source.substring(it.start(), it.end()) }.toSet())
+            undefined.map { source.substring(it.start(), it.end()) }.toSet())
+        assertTrue(undefined.all { it.unresolvedName() })
         val overlay = mapOf(imported to "layout(std140) uniform Imported { vec4 tint, typo; };\n#define FACTOR (0.5)")
         assertTrue(open(file, source, overlay).diagnostics().none { it.message() == "Undefined GLSL variable 'typo'" })
     }

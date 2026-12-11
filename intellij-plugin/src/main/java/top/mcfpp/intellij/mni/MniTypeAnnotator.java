@@ -1,5 +1,6 @@
 package top.mcfpp.intellij.mni;
 
+import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.lang.annotation.*;
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors;
 import com.intellij.openapi.project.DumbService;
@@ -31,7 +32,10 @@ public final class MniTypeAnnotator implements Annotator {
             if (name.builtin() || generic || context.field == MniTypeContext.Field.GENERIC || DumbService.isDumb(element.getProject())) continue;
             var reference = new MniTypeReference(context, name);
             var targets = reference.multiResolve(false);
-            if (targets.length == 0) error(context, holder, name.start(), name.end(), "Unknown MCFPP type '" + name.text() + "'");
+            if (targets.length == 0) {
+                holder.newAnnotation(HighlightSeverity.ERROR, "Unknown MCFPP type '" + name.text() + "'")
+                        .range(range).highlightType(ProblemHighlightType.LIKE_UNKNOWN_SYMBOL).create();
+            }
             else if (targets.length > 1) error(context, holder, name.start(), name.end(), "Ambiguous MCFPP type '" + name.text() + "'; use a namespace-qualified name");
             else {
                 var arity = MniTypeSyntax.arity(targets[0].getElement());

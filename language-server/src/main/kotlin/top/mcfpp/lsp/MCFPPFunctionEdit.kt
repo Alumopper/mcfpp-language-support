@@ -16,7 +16,7 @@ internal data class MCFPPFunctionEdit(val start: Int, val end: Int) {
         val declaration = fragment.compilationUnit?.typeDeclaration()?.singleOrNull()?.declarations()
             ?.functionDeclaration() ?: return null
         val close = declaration.curlBlock()?.RCURL()?.symbol ?: return null
-        if (close.stopIndex < 0 || fragmentSource.offsetByCodePoints(0, close.stopIndex + 1) != end) return null
+        if (close.stopIndex < 0 || fragment.positions.span(close).end() != end) return null
         val symbols = previous.topLevelSymbols + fragment.symbols.filterNot { it.topLevel }
         return fragment.copy(
             text = current,
@@ -49,11 +49,10 @@ internal data class MCFPPFunctionEdit(val start: Int, val end: Int) {
                 val body = function.curlBlock() ?: return@firstNotNullOfOrNull null
                 val open = body.LCURL()?.symbol?.stopIndex?.takeIf { it >= 0 } ?: return@firstNotNullOfOrNull null
                 val close = body.RCURL()?.symbol?.startIndex?.takeIf { it > open } ?: return@firstNotNullOfOrNull null
-                val from = old.offsetByCodePoints(0, open + 1)
-                val to = old.offsetByCodePoints(0, close)
+                val from = previous.positions.offset(open + 1)
+                val to = previous.positions.offset(close)
                 if (first < from || oldEnd > to) return@firstNotNullOfOrNull null
-                val start = old.offsetByCodePoints(0, function.start.startIndex)
-                if (old.take(start).any(Char::isSurrogate)) return@firstNotNullOfOrNull null
+                val start = previous.positions.offset(function.start.startIndex)
                 MCFPPFunctionEdit(start, to + 1 + newEnd - oldEnd)
             } ?: return null
             val offset = MCFPPTextChanges.positionToOffset(current, caret)

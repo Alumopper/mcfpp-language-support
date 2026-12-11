@@ -28,7 +28,7 @@ final class McfppSemanticTokens {
 
     static Analysis analyzeDetailed(CharSequence source) {
         List<Token> tokens = lex(source);
-        Set<Integer> annotationColons = McfppDeclarationSyntax.annotationColons(source);
+        var colons = McfppDeclarationSyntax.colons(source);
         Map<Integer, TextAttributesKey> attributes = new HashMap<>();
         McfppFileModel model = McfppFileModel.parse(source);
         Set<String> declaredTypes = model.symbols().stream()
@@ -46,7 +46,7 @@ final class McfppSemanticTokens {
             }
             int previous = previousSignificant(tokens, index - 1);
             if (token.type() == McfppTokenTypes.COLON &&
-                    annotationColons.contains(token.start())) {
+                    colons.annotations().contains(token.start())) {
                 classifyTypeAfter(tokens, index, attributes);
             }
         }
@@ -92,7 +92,7 @@ final class McfppSemanticTokens {
         List<EmbeddedRange> embeddedRanges = new ArrayList<>(overlayMniTargets(source, attributes));
         embeddedRanges.addAll(McfppCommandSyntax.highlight(source));
         embeddedRanges.sort(Comparator.comparingInt(EmbeddedRange::startOffset));
-        return new Analysis(Map.copyOf(attributes), List.copyOf(embeddedRanges));
+        return new Analysis(Map.copyOf(attributes), List.copyOf(embeddedRanges), colons.qualifiers());
     }
 
     private static boolean startsWithUppercase(String text) {
@@ -400,7 +400,8 @@ final class McfppSemanticTokens {
         String name() { return McfppNames.canonical(text); }
     }
 
-    record Analysis(Map<Integer, TextAttributesKey> attributes, List<EmbeddedRange> embeddedRanges) {
+    record Analysis(Map<Integer, TextAttributesKey> attributes, List<EmbeddedRange> embeddedRanges,
+                    Set<Integer> qualifierColons) {
     }
 
     record EmbeddedRange(int startOffset, int endOffset, TextAttributesKey attributesKey) {

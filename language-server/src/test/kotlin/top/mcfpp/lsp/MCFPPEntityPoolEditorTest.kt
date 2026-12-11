@@ -38,7 +38,7 @@ class MCFPPEntityPoolEditorTest {
         val handler = MCFPPDiagnosticsAndTokensHandler(workspace)
         val errors = handler.collectDiagnostics(analysis)
             .filter { it.severity == DiagnosticSeverity.Error }
-        assertEquals(listOf("Undefined symbol `delta`" to 8), errors.map { it.message to it.range.start.line })
+        assertEquals(listOf("Type `AnimData` has no member `delta`" to 8), errors.map { it.message to it.range.start.line })
         val assignment = analysis.referenceOccurrencesByName.getValue("delta").first()
         assertEquals("float", workspace.resolveReferenceOccurrence(analysis, assignment)?.typeName)
         var line = 0
@@ -138,6 +138,39 @@ class MCFPPEntityPoolEditorTest {
         assertEquals(": mcfpp.minecraft.entity:EntityPool<ItemDisplay, AnimData>",
             MCFPPInferredTypeHints(shadowed, ambiguous).at(Position(2, 14),
                 "mcfpp.minecraft.entity:EntityPool<ItemDisplay, dio:AnimData>").label.left)
+    }
+
+    @Test fun openPreviewDoesNotInterfereWithNarrowingOrStdlibNavigation(@TempDir root: Path) {
+        root.resolve("mcfpp.toml").writeText("schema=1\nnamespace=\"dio\"\nversion=\"26.3\"\ntargetPath=\"build\"\n")
+        val uri = root.resolve("src/main/mcfpp/animation.mcfpp").toUri().toString()
+        val source = """
+            namespace dio
+            import mcfpp.math:QuatInterpolation
+            data AnimationValues { var delta: any? }
+            data StoredAnimation: AnimationValues { var duration: float }
+            data QuatAnim: AnimationValues { var delta: QuatInterpolation? }
+            func isQuat(anim: AnimationValues): anim is QuatAnim { return true }
+            func update(anim: StoredAnimation) {
+                if (isQuat(anim)) {
+                    var value = anim.delta!!.at(anim.duration)
+                }
+            }
+        """.trimIndent()
+        val index = MCFPPProjectIndex()
+        index.setWorkspaceRoots(listOf(root.toUri().toString()))
+        val previewUri = root.resolve("build/tests/mcfpp/preview/sources/dio/animation.mcfpp").toUri().toString()
+        index.refresh(mapOf(uri to source, previewUri to source))
+        val analysis = MCFPPDocumentIndex.analyze(uri, source, "26.3")
+        val preview = MCFPPDocumentIndex.analyze(previewUri, source, "26.3")
+        val workspace = MCFPPWorkspaceView(index) { mapOf(uri to analysis, previewUri to preview) }
+        val diagnostics = MCFPPDiagnosticsAndTokensHandler(workspace).collectDiagnostics(analysis)
+        assertTrue(diagnostics.none { it.severity == DiagnosticSeverity.Error }, diagnostics.toString())
+        val position = offsetToPosition(source, source.indexOf(".at(") + 1)
+        val location = MCFPPNavigationHandler(workspace)
+            .definition(DefinitionParams(TextDocumentIdentifier(uri), position), analysis).left.single()
+        assertTrue(location.uri.endsWith("/math/Quat.mcfpp"), location.toString())
+        val target = java.nio.file.Files.readAllLines(Path.of(java.net.URI(location.uri)))
+        assertTrue(target[location.range.start.line].contains("func at("), location.toString())
     }
 
     @Test fun standardPoolDeclarationsRequireAnImportOrQualifier(@TempDir root: Path) {

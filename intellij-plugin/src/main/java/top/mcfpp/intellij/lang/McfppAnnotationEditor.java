@@ -100,8 +100,12 @@ public final class McfppAnnotationEditor extends TypedHandlerDelegate implements
         var analysis = McfppAnnotations.in(file);
         for (var issue : AnnotationSyntax.issues(analysis.syntax(), analysis.visible(), true)) {
             if (issue.end() <= issue.start() || issue.end() > file.getTextLength()) continue;
-            holder.newAnnotation(HighlightSeverity.ERROR, issue.message())
-                    .range(new TextRange(issue.start(), issue.end())).create();
+            var annotation = holder.newAnnotation(HighlightSeverity.ERROR, issue.message())
+                    .range(new TextRange(issue.start(), issue.end()));
+            if (issue.unresolvedName()) {
+                annotation = annotation.highlightType(com.intellij.codeInspection.ProblemHighlightType.LIKE_UNKNOWN_SYMBOL);
+            }
+            annotation.create();
         }
     }
 

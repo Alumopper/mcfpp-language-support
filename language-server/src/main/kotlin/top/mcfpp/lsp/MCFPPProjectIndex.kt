@@ -221,6 +221,11 @@ class MCFPPProjectIndex {
         return sourceProject(path)
     }
 
+    internal fun isBuildOutput(path: Path?): Boolean = path != null && resourceIndexes.keys.any { project ->
+        val target = project.targetPath ?: return@any false
+        path.startsWith(target) && sourceRoots(project).none { it.startsWith(target) && path.startsWith(it) }
+    }
+
     private fun sourceProject(path: Path, projects: Set<MCFPPProjectConfig> = resourceIndexes.keys): MCFPPProjectConfig? =
         projects.filter { project -> sourceRoots(project).any { path.startsWith(it.toAbsolutePath().normalize()) } }
             .maxByOrNull { it.sourcePath.nameCount }

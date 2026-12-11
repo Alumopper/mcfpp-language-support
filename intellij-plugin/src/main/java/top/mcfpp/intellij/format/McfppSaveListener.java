@@ -12,6 +12,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectLocator;
 import com.intellij.openapi.util.Key;
 import org.jetbrains.annotations.NotNull;
+import top.mcfpp.intellij.lang.McfppLspState;
 import top.mcfpp.intellij.tooling.McfppNotifications;
 import top.mcfpp.intellij.tooling.McfppSettings;
 
@@ -94,7 +95,11 @@ public final class McfppSaveListener implements FileDocumentManagerListener {
                                SaveState state, String operation, boolean fix, String source, long stamp, int cursor,
                                JsonObject response, Throwable failure) {
         try {
-            if (failure != null && !project.isDisposed()) {
+            if (failure instanceof McfppNodeService.InvalidSourceException && !project.isDisposed()) {
+                if (!McfppLspState.isRunning(project) && !McfppSettings.get(project).lintEnabled) {
+                    McfppNotifications.sourceError(project, "MCFPP could not format on save. " + failure.getMessage());
+                }
+            } else if (failure != null && !project.isDisposed()) {
                 String message = failure.getMessage();
                 McfppNotifications.error(project, message == null ? failure.getClass().getSimpleName() : message);
             }

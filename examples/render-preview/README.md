@@ -2,7 +2,7 @@
 
 在 IDEA 打开此目录，设置 JDK 25。点击 `main` 旁的运行图标，选择 **Run (Render)**。DSB 独立窗口初始暂停；点击 **Play** 后，石头展示实体从高处下降，最终回到高度零。可暂停、单 tick、移动镜头、重置和导出 PNG。
 
-在 `display_test.mcfpp` 的函数旁选择 **Test (Render)**：`displayExists` 通过，`failedPreview` 失败后仍打开预览，`disabledPreview` 跳过预览。正式测试执行 `@AfterEach`；独立预览重放 `@BeforeEach` 和测试函数，保留展示实体。预览中的交互不修改正式测试结果。
+在 `display_test.mcfpp` 的函数旁选择 **Run (Render)**。`displayExists` 通过后，DSB 从 `scene` 指定的玩家视角打开并自动播放。`failedPreview` 会在测试树显示失败，预览仍可查看。`disabledPreview` 在测试树中显示跳过。正式测试执行 `@AfterEach`。预览执行 `@BeforeEach` 和测试函数，便于查看留下的展示实体。**Reset** 重建世界，回到配置的视角。
 
 在 **Settings → Tools → MCFPP** 配置本地 Minecraft 客户端 JAR 或含 `assets/` 的目录，可使用原版模型和纹理；留空使用 DSB 的替代模型。附加资源包每行一个目录或 ZIP，相对路径按运行配置的工程目录解析。工程生成的资源包先加载，再按填写顺序覆盖。
 

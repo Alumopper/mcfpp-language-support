@@ -21,8 +21,7 @@ internal object MCFPPEntitySchemaSources {
     private fun readLocations(target: String): Map<Pair<String?, String>, MCFPPSymbol> = buildMap {
         val files = CompilerEditorResources.open("editor/entity-schema-sources.txt")?.bufferedReader()
             ?.use { it.readLines().filter(String::isNotBlank) }.orEmpty()
-        for (file in files) {
-            val resource = "entity-schema/$file"
+        for (resource in files) {
             val text = CompilerEditorResources.open("editor/stdlib-sources/$resource")?.bufferedReader()
                 ?.use { it.readText() } ?: continue
             val uri = "mcfpp-stdlib-declaration:/$resource"

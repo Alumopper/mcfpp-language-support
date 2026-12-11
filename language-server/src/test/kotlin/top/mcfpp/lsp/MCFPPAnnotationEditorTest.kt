@@ -99,10 +99,14 @@ class MCFPPAnnotationEditorTest {
             func wrongParameter(@Resource("not a kind") id: string) {}
         """.trimIndent()
         val analysis = MCFPPDocumentIndex.analyze(uri, source)
-        val diagnostics = workspace.annotations.diagnostics(analysis).map { it.message }
+        val diagnostics = workspace.annotations.diagnostics(analysis)
         assertEquals(5, diagnostics.size, diagnostics.joinToString("\n"))
-        assertTrue(diagnostics.any { "Unknown annotation '@Unknown'" in it })
-        assertTrue(diagnostics.any { "@DataOnly is not allowed" in it })
+        val unknown = diagnostics.single { "Unknown annotation '@Unknown'" in it.message }
+        assertEquals(top.mcfpp.language.ReferenceDiagnostics.UNKNOWN_ANNOTATION, unknown.code.left)
+        val start = source.indexOf("@Unknown") + 1
+        assertEquals(offsetToPosition(source, start), unknown.range.start)
+        assertEquals(offsetToPosition(source, start + "Unknown".length), unknown.range.end)
+        assertTrue(diagnostics.any { "@DataOnly is not allowed" in it.message && it.code?.left == "mcfpp.annotation" })
 
         fun jump(name: String) = navigation.definition(DefinitionParams(document,
             offsetToPosition(source, source.indexOf(name) + 1)), analysis).left.single()

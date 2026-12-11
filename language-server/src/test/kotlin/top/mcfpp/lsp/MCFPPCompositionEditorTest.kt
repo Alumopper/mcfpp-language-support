@@ -42,6 +42,58 @@ class MCFPPCompositionEditorTest {
         val result = service.completion(CompletionParams(TextDocumentIdentifier(uri), position(source, needle))).get()
         return (result.left ?: result.right.items).map { it.label }.toSet()
     }
+    @Test fun `nullable parameters keep their type in locals calls and signature help`() {
+        val source = """
+            func read(value: int? = null): int { return value ?: 0 }
+            func main() {
+                var first: int = read(null)
+                var second: int = read(2)
+                var third: int = read()
+            }
+        """.trimIndent()
+        val analysis = MCFPPDocumentIndex.analyze("file:///nullable-parameter.mcfpp", source, "26.3")
+        assertEquals("int?", analysis.symbols.single { it.name == "value" }.typeName)
+        assertEquals("int?", analysis.symbols.single { it.name == "read" }.parameters.single().typeName)
+        check(source) { service, uri, diagnostics ->
+            assertFalse(diagnostics.any { it.severity == DiagnosticSeverity.Error }, diagnostics.toString())
+            val help = service.signatureHelp(SignatureHelpParams(TextDocumentIdentifier(uri), position(source, "read(n"))).get()
+            assertContains(help.signatures.single().label, "int?")
+        }
+    }
+
+    @Test fun `multiline factory parameter types complete before enum and nullable defaults`() {
+        val source = """
+            enum EaseFunction { Linear, Quad }
+            data AnimEvent {}
+            data SingleAnim {
+                new(
+                    start: float,
+                    end: float,
+                    time: int,
+                    target: st,
+                    ease: EaseFunction = EaseFunction.Linear,
+                    delay: int?= null,
+                    onStart: AnimEvent?= null,
+                    onEnd: AnimEvent?= null
+                ) { return {} }
+            }
+        """.trimIndent()
+        check(source) { service, uri, _ ->
+            assertContains(complete(service, uri, source, "target: st"), "string")
+        }
+        val valid = source.replace("target: st,", "target: string,") + "\n" +
+            """func main() { var a = SingleAnim.new(0.0f, 1.0f, 20, "position"); var b = SingleAnim.new("bad") }"""
+        check(valid) { service, uri, diagnostics ->
+            val help = service.signatureHelp(SignatureHelpParams(TextDocumentIdentifier(uri),
+                position(valid, "SingleAnim.new("))).get()
+            assertContains(help.signatures.first().label, "EaseFunction.Linear")
+            assertTrue(diagnostics.any { "Argument count mismatch" in it.message && "SingleAnim.new" in it.message },
+                diagnostics.toString())
+            assertFalse(diagnostics.any { "Undefined symbol" in it.message && ("new" in it.message || "Linear" in it.message) },
+                diagnostics.toString())
+        }
+    }
+
     @Test fun `new factories return complete objects and offer signatures`() {
         val source = """
             data Point {
@@ -59,6 +111,21 @@ class MCFPPCompositionEditorTest {
             val help = service.signatureHelp(SignatureHelpParams(TextDocumentIdentifier(uri), position(source, "Point.new(3, "))).get()
             assertEquals(2, assertNotNull(help).signatures.first().parameters.size)
             assertContains(complete(service, uri, source, "Point."), "new")
+        }
+    }
+    @Test fun `calling data template without factory reports missing factory instead of undefined symbol`() {
+        val source = """
+            data Vector3Anim {
+                var x: int
+                var y: int
+            }
+            func main() {
+                var a = Vector3Anim()
+            }
+        """.trimIndent()
+        check(source) { _, _, diagnostics ->
+            val errors = diagnostics.filter { it.severity == DiagnosticSeverity.Error }.map { it.message }
+            assertEquals(listOf("Type `Vector3Anim` has no factory `new(...)` or default zero-argument factory"), errors)
         }
     }
     @Test fun `structural members merge intersections and restrict unions`() {

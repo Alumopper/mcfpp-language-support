@@ -34,7 +34,8 @@ record McfppCompletionContext(@NotNull Kind kind, @Nullable String qualifier, @N
             }
             return new McfppCompletionContext(Kind.TEMPLATE_PARENT, namespace, parent);
         }
-        if (top.mcfpp.language.CompletionScope.isTypeArgumentOrCast(before))
+        if (top.mcfpp.language.CompletionScope.isCallableParameterType(before) ||
+                top.mcfpp.language.CompletionScope.isTypeArgumentOrCast(before))
             return new McfppCompletionContext(Kind.TYPE, null);
         int separator = previousNonWhitespace(source, start - 1);
         if (separator < 0) return new McfppCompletionContext(Kind.GLOBAL, null);

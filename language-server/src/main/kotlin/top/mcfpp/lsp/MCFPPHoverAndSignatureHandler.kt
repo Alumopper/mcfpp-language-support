@@ -171,7 +171,8 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
                 normalParameters,
                 occurrence.normalArguments,
                 if (occurrence.hasTrailingLambda) occurrence.normalArgumentRanges.dropLast(1)
-                else occurrence.normalArgumentRanges
+                else occurrence.normalArgumentRanges,
+                occurrence.normalArgumentNames
             )
         }
     }
@@ -180,9 +181,11 @@ internal class MCFPPHoverAndSignatureHandler(private val workspace: MCFPPWorkspa
         destination: MutableList<InlayHint>,
         parameters: List<MCFPPFunctionParameter>,
         arguments: List<String>,
-        ranges: List<Range>
+        ranges: List<Range>,
+        argumentNames: List<String?> = emptyList()
     ) {
         ranges.forEachIndexed { index, range ->
+            if (argumentNames.getOrNull(index) != null) return@forEachIndexed
             val parameter = parameters.getOrNull(index) ?: return@forEachIndexed
             val parameterName = parameter.name?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
             if (arguments.getOrNull(index)?.trim() == parameterName) {

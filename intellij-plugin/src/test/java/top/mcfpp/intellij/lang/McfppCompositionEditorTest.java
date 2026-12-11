@@ -20,6 +20,16 @@ public final class McfppCompositionEditorTest extends BasePlatformTestCase {
         assertNotNull(items);
         return Arrays.stream(items).map(LookupElement::getLookupString).collect(Collectors.toSet());
     }
+    public void testNullableParameterSignatureAndGenericCallResult() {
+        var model = McfppFileModel.parse("func identity<T: type>(value: T? = null): T { return value!! }");
+        var parameter = model.symbols().stream().filter(it -> it.kind() == McfppSymbolKind.PARAMETER
+                && it.name().equals("value")).findFirst().orElseThrow();
+        assertEquals("T?", McfppTypes.declaredType(parameter));
+        assertEquals("int", McfppCallableInfo.resultOf(model, "identity(1)", null, null, ignored -> "int"));
+        assertEquals("int", McfppCallableInfo.resultOf(model, "identity(v)", null, null, ignored -> "int?"));
+        assertEquals("string", McfppCallableInfo.resultOf(model, "identity(null)", null, "string", ignored -> "null"));
+    }
+
     public void testFactoriesOwnParametersAndReturnFields() {
         String source = "data Point { var x: int; var y: int; new(x: int, y: int) { return { <caret> } } }";
         assertEquals(Set.of("x", "y"), complete(source));
@@ -29,6 +39,38 @@ public final class McfppCompositionEditorTest extends BasePlatformTestCase {
         assertEquals("Point", factory.owner());
         assertEquals(2, McfppCallableInfo.from(factory).parameters().size());
     }
+    public void testMultilineFactoryTypeCompletionAndExplicitParameterInfo() {
+        var source = """
+                enum EaseFunction { Linear, Quad }
+                data AnimEvent {}
+                data SingleAnim {
+                    new(
+                        start: float,
+                        end: float,
+                        time: int,
+                        target: %s,
+                        ease: EaseFunction = EaseFunction.Linear,
+                        delay: int?= null,
+                        onStart: AnimEvent?= null,
+                        onEnd: AnimEvent?= null
+                    ) { return {} }
+                }
+                """;
+        assertContainsElements(complete(source.formatted("st<caret>")), "string");
+        myFixture.configureByText(McfppFileType.INSTANCE,
+                source.formatted("string") + "func main() { var a = SingleAnim.new(<caret>) }");
+        String info = myFixture.getParameterInfoAtCaret();
+        assertNotNull(info);
+        assertTrue(info, info.contains("EaseFunction.Linear"));
+
+        var bad = (McfppFile) myFixture.configureByText(McfppFileType.INSTANCE,
+                source.formatted("string") + "func main() { var broken = SingleAnim.ne<caret>w(1) }");
+        var callee = bad.findElementAt(myFixture.getCaretOffset());
+        var diagnostic = McfppFactoryCalls.argumentMismatch(callee, bad);
+        assertNotNull(diagnostic);
+        assertTrue(diagnostic, diagnostic.contains("Factory argument mismatch"));
+    }
+
     public void testFactoryMemberCompletionAndNavigation() {
         String declaration = "data Point { var x: int; new(x: int) { return { x } } }\n";
         assertContainsElements(complete(declaration + "func main() { Point.<caret> }"), "new");

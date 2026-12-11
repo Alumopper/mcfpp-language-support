@@ -186,10 +186,11 @@ class MCFPPTypeChecker(
         override fun visitVarWithSelector(ctx: mcfppParser.VarWithSelectorContext) {
             var owner = inferJvmAccessType(ctx.jvmAccessExpression())
             for (selector in ctx.selector()) {
-                val name = selector.memberKeyword()?.text ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text?.let(IdentifierSyntax::canonicalName)
-                    ?: selector.`var`()?.functionCall()?.namespaceID()?.text
+                val token = selector.memberKeyword()?.start ?: selector.`var`()?.varWithSuffix()?.Identifier()?.symbol
+                    ?: selector.`var`()?.functionCall()?.namespaceID()?.Identifier()?.symbol
+                val name = token?.text?.let(IdentifierSyntax::canonicalName)
                 if (owner != null && ContextBuiltins.isType(owner) && name != null && top.mcfpp.language.EntityBuiltins.member(owner, name) == null)
-                    diagnostics += Diagnostic(contextRange(selector), "Context `$owner` has no member `$name`", DiagnosticSeverity.Error, "mcfpp")
+                    diagnostics += unresolvedMember(tokenRange(token), "Context `$owner` has no member `$name`")
                 owner = name?.let { top.mcfpp.language.EntityBuiltins.member(owner, it)?.type() }
                     ?: inferMemberVarType(owner, selector.`var`())
             }
@@ -358,10 +359,12 @@ class MCFPPTypeChecker(
             ctx.VecType()?.text?.let { MCFPPVectors.typeError(it, document.targetVersion) }?.let {
                 diagnostics += Diagnostic(contextRange(ctx), it, DiagnosticSeverity.Error, "mcfpp")
             }
-            val spelling = ctx.className()?.takeIf { it.nestedClassName().size == 1 }?.text
+            val className = ctx.className()?.takeIf { it.nestedClassName().size == 1 }
+            val spelling = className?.text
             val member = spelling?.let(MCFPPLiteralTypes::enumMember)
             if (member != null && resolveEnumDeclaration(member.first) != null && resolveEnumMember(spelling) == null) {
-                diagnostics += Diagnostic(contextRange(ctx), "Unknown enum member type '$spelling'", DiagnosticSeverity.Error, "mcfpp")
+                diagnostics += unresolvedMember(tokenRange(className.nestedClassName(0).Identifier().symbol),
+                    "Enum `${member.first}` has no member `${member.second}`")
             }
             super.visitTypeBody(ctx)
         }
@@ -476,6 +479,19 @@ class MCFPPTypeChecker(
             presence = emptyMap()
         }
 
+        override fun visitSelector(ctx: mcfppParser.SelectorContext) {
+            val token = ctx.memberKeyword()?.NEW()?.symbol
+            if (token != null) ctx.arguments()?.normalArgs()?.let { normal ->
+                val expressions = normal.argumentNodes()
+                val occurrence = document.callOccurrence(token, null, emptyList(), expressions, ::tokenRange, ::contextRange)
+                val target = resolveCallSymbol(occurrence)
+                if (target != null) validateArgumentGroup(contextRange(ctx),
+                    "${target.containerName}.new", "Argument", target.parameters.filterNot { it.isReadOnly },
+                    expressions, emptyMap(), normal.argumentNodeNames())
+                presence = emptyMap()
+            }
+            super.visitSelector(ctx)
+        }
         override fun visitIfStatement(ctx: mcfppParser.IfStatementContext) {
             val block = ctx.block() ?: return super.visitIfStatement(ctx)
             val branches = mutableListOf<Map<MCFPPSymbol, RecordPresence>>()
@@ -593,6 +609,7 @@ class MCFPPTypeChecker(
             val normal = ctx.arguments()?.normalArgs()
             val expressions = ctx.callArgumentNodes()
             val names = normal.argumentNodeNames()
+            val parameters = target.parameters.filterNot { it.isReadOnly }
             val contextNames = target.contextParameters.mapNotNull { it.name }.toSet()
             val ordinary = expressions.indices.filter { names.getOrNull(it) !in contextNames }
             if (target.contextParameters.isNotEmpty()) {
@@ -622,10 +639,11 @@ class MCFPPTypeChecker(
                 callRange = contextRange(ctx),
                 functionName = target.name,
                 groupLabel = "Argument",
-                parameters = target.parameters.filterNot { it.isReadOnly },
+                parameters = parameters,
                 arguments = ordinary.map { expressions[it] },
                 typeSubstitutions = typeSubstitutions,
-                names = ordinary.map { names.getOrNull(it) }
+                names = ordinary.map { names.getOrNull(it) },
+                namedParameters = parameters + target.contextParameters
             )
         }
 
@@ -644,11 +662,13 @@ class MCFPPTypeChecker(
             parameters: List<MCFPPFunctionParameter>,
             arguments: List<ParserRuleContext>,
             typeSubstitutions: Map<String, String>,
-            names: List<String?> = emptyList()
+            names: List<String?> = emptyList(),
+            namedParameters: List<MCFPPFunctionParameter> = parameters
         ) {
             val requiredCount = parameters.count { !it.hasDefault }
             val suppliedCount = arguments.size
-            if (suppliedCount !in requiredCount..parameters.size) {
+            if (suppliedCount !in requiredCount..parameters.size &&
+                names.none { name -> name != null && parameters.none { it.name == name } }) {
                 val expectedCount = if (requiredCount == parameters.size) {
                     parameters.size.toString()
                 } else {
@@ -665,7 +685,7 @@ class MCFPPTypeChecker(
                 val name = names.getOrNull(index)
                 val parameter = if (name == null) parameters.getOrNull(index) else parameters.firstOrNull { it.name == name }
                 if (parameter == null) {
-                    if (name != null) diagnostics += Diagnostic(contextRange(expression), "Unknown argument `$name` for `$functionName`", DiagnosticSeverity.Error, "mcfpp")
+                    if (name != null) diagnostics += unknownArgument(document, expression, contextRange(expression), name, functionName, namedParameters)
                     return@forEachIndexed
                 }
                 val expectedType = substituteTypeParameters(parameter.typeName, typeSubstitutions)
@@ -674,7 +694,8 @@ class MCFPPTypeChecker(
                 if (!isAssignable(expectedType, actualType)) {
                     diagnostics += Diagnostic(
                         contextRange(expression),
-                        "$groupLabel type mismatch for `$functionName` at #${index + 1}: expected `$expectedType`, found `${MCFPPLiteralTypes.diagnosticType(expectedType, actualType)}`",
+                        "$groupLabel type mismatch for `$functionName` at ${argumentDescription(parameter, index)} " +
+                            "(expected `$expectedType`, found `${MCFPPLiteralTypes.diagnosticType(expectedType, actualType)}`)",
                         DiagnosticSeverity.Error,
                         "mcfpp"
                     )
@@ -981,23 +1002,10 @@ class MCFPPTypeChecker(
     private fun functionCallOccurrence(ctx: mcfppParser.FunctionCallContext): MCFPPReferenceOccurrence? {
         val identifiers = ctx.namespaceID()?.getTokens(mcfppParser.Identifier).orEmpty()
         val nameToken = identifiers.lastOrNull()?.symbol ?: return null
-        val position = tokenPosition(nameToken)
-        val readOnlyArguments = ctx.arguments()?.readOnlyArgs()?.expressionList()?.expression().orEmpty()
-        val normalArguments = ctx.callArgumentNodes()
-        return MCFPPReferenceOccurrence(
-            name = IdentifierSyntax.canonicalName(nameToken.text),
-            range = tokenRange(nameToken),
-            enclosingTypeScopeId = document.innermostTypeScope(position)?.id,
-            enclosingFunctionScopeId = document.innermostFunctionScope(position)?.id,
-            isCall = true,
-            namespaceQualifier = identifiers.dropLast(1).joinToString(".") { it.text }.takeIf { it.isNotEmpty() },
-            readOnlyArguments = readOnlyArguments.map { it.text },
-            normalArguments = normalArguments.map { it.sourceText() },
-            readOnlyArgumentRanges = readOnlyArguments.map(::contextRange),
-            normalArgumentRanges = normalArguments.map(::contextRange)
-        )
+        return document.callOccurrence(nameToken, identifiers.dropLast(1).joinToString(".") { it.text }.ifEmpty { null },
+            ctx.arguments()?.readOnlyArgs()?.expressionList()?.expression().orEmpty(), ctx.callArgumentNodes(),
+            ::tokenRange, ::contextRange)
     }
-
     internal fun callbackType(expression: ParserRuleContext?, source: String, inputs: List<String>): String? =
         (directInlineLambda(expression) ?: MCFPPBuiltinCallInference.parseCallback(source))?.let { callbackType(it, inputs) }
 
@@ -1250,26 +1258,15 @@ class MCFPPTypeChecker(
     private fun normalizeBaseType(typeName: String): String =
         normalizeDeclaredType(MCFPPLiteralTypes.memberOwner(typeName) ?: typeName)
 
-    private fun typeMismatchDiagnostic(range: Range, expectedType: String?, actualType: String?, subject: String): Diagnostic {
-        return Diagnostic(
-            range,
-            "Type mismatch for `$subject`: expected `${expectedType ?: "unknown"}`, found `${MCFPPLiteralTypes.diagnosticType(expectedType ?: "unknown", actualType)}`",
-            DiagnosticSeverity.Error,
-            "mcfpp"
-        )
-    }
-
-    private fun tokenPosition(token: org.antlr.v4.runtime.Token): Position = Position(token.line - 1, token.charPositionInLine)
+    private fun tokenPosition(token: org.antlr.v4.runtime.Token): Position =
+        document.positions.codePointPosition(token.startIndex)
 
     private fun tokenRange(token: org.antlr.v4.runtime.Token): Range {
-        val start = tokenPosition(token)
-        return Range(start, Position(start.line, start.character + token.text.length))
+        return document.positions.range(document.positions.span(token))
     }
 
     private fun contextRange(ctx: ParserRuleContext): Range {
-        val start = tokenPosition(ctx.start)
-        val stop = ctx.stop ?: ctx.start
-        return Range(start, Position(stop.line - 1, stop.charPositionInLine + stop.text.length))
+        return document.positions.range(document.positions.span(ctx))
     }
 
     companion object {

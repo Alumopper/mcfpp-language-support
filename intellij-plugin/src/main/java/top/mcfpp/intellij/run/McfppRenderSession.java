@@ -14,10 +14,12 @@ final class McfppRenderSession implements AutoCloseable {
     final Path directory,pack;
     final String version,player;
     final List<Path> resourcePacks;
+    private final List<Path> worldFixtures;
     private final McfppRenderWorkspace workspace;
 
-    private McfppRenderSession(McfppRenderWorkspace workspace,Path pack,String version,String player,List<Path> resourcePacks) {
+    private McfppRenderSession(McfppRenderWorkspace workspace,Path pack,String version,String player,List<Path> resourcePacks,List<Path> worldFixtures) {
         this.workspace=workspace; this.directory=workspace.directory; this.pack=pack; this.version=version; this.player=player; this.resourcePacks=resourcePacks;
+        this.worldFixtures=worldFixtures;
     }
 
     static String target(McfppRunConfiguration configuration) {
@@ -48,11 +50,15 @@ final class McfppRenderSession implements AutoCloseable {
     static McfppRenderSession prepare(Path root,Path output,boolean test,String target) throws IOException {
         var metadata=read(metadata(output,test));
         var sequence=new ArrayList<String>();
+        JsonArray fixtures=null;
         if(test) {
             var selected=selectedTest(output,target);
             if(selected.has("disabled") && !selected.get("disabled").isJsonNull()) return null;
             for(var hook:selected.getAsJsonArray("before")) sequence.add(hook.getAsString());
             sequence.add(selected.get("function").getAsString());
+            fixtures=selected.getAsJsonArray("worldFixtures");
+            if(fixtures==null) fixtures=JsonParser.parseString(
+                "[{\"players\":[{\"name\":\"MCFPPTest\",\"position\":[0,64,0]}]}]").getAsJsonArray();
         } else {
             sequence.add(resolveEntry(metadata,target));
         }
@@ -68,7 +74,7 @@ final class McfppRenderSession implements AutoCloseable {
         if(Files.exists(wrapper)) throw new IOException("Reserved render function already exists: mcfpp_render:entry");
         Files.createDirectories(wrapper.getParent());
         var text=new StringBuilder();
-        if(test) text.append("tp MCFPPTest 0 64 0\nscoreboard objectives add mcfpp_test dummy\nscoreboard players set #failures mcfpp_test 0\n");
+        if(test) text.append("scoreboard objectives add mcfpp_test dummy\nscoreboard players set #failures mcfpp_test 0\n");
         for(String function:sequence) {
             if (test) text.append("data modify storage mcfpp:system stack_frame prepend value {}\n");
             text.append("function ").append(function).append('\n');
@@ -85,7 +91,13 @@ final class McfppRenderSession implements AutoCloseable {
             if(!VanillaPacks.flatten(resources,copy,VanillaPacks.Kind.RESOURCEPACK,version)) copyTree(resources,copy);
             packs.add(copy);
         }
-        return new McfppRenderSession(workspace,pack,version,test ? "MCFPPTest" : "MCFPPPreview",packs);
+        var worldFiles=new ArrayList<Path>();
+        if(fixtures!=null) for(var fixture:fixtures) {
+            Path path=directory.resolve("world-"+worldFiles.size()+".json");
+            Files.writeString(path,fixture.toString());
+            worldFiles.add(path);
+        }
+        return new McfppRenderSession(workspace,pack,version,test ? "MCFPPTest" : "MCFPPPreview",packs,worldFiles);
         } catch(IOException | RuntimeException failure) {
             try { workspace.close(); } catch(IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
@@ -110,6 +122,9 @@ final class McfppRenderSession implements AutoCloseable {
     List<String> viewportArguments(Path root,String assets,String extraPacks) throws IOException {
         var args=new ArrayList<>(List.of("viewport","--version",version,"--pack",pack.toString(),
             "--function","mcfpp_render:entry","--input-player",player,"--export-directory",workspace.exports.toString()));
+        if(!worldFixtures.isEmpty()) args.add("--autoplay");
+        if(worldFixtures.size()>1) args.addAll(List.of("--camera-player",player));
+        for(Path fixture:worldFixtures) args.addAll(List.of("--world-fixture",fixture.toString()));
         if(!assets.isBlank()) { args.add("--minecraft-assets"); args.add(existingPath(root,assets).toString()); }
         for(Path path:resourcePacks) { args.add("--resource-pack"); args.add(path.toString()); }
         for(String path:extraPacks.lines().map(String::trim).filter(s -> !s.isEmpty()).toList()) {

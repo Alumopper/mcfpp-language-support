@@ -1,16 +1,14 @@
 package top.mcfpp.language;
 
-import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
-import org.antlr.v4.runtime.RecognitionException;
-import org.antlr.v4.runtime.Recognizer;
-import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.tree.ParseTree;
 import top.mcfpp.antlr.mcfppLexer;
 import top.mcfpp.antlr.mcfppParser;
 import top.mcfpp.antlr.mcfppParserBaseVisitor;
 import top.mcfpp.language.AnnotationCatalog.Entry;
 import top.mcfpp.language.AnnotationCatalog.Target;
+import top.mcfpp.syntax.SourceParser;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -23,7 +21,11 @@ public final class AnnotationSyntax {
     public record Argument(String type, String literal) {}
     public record Use(String name, int start, int end, int nameEnd, Target target, String parameterType,
                       boolean repeated, List<Argument> arguments, int manualFunctionOffset) {}
-    public record Issue(int start, int end, String message) {}
+    public record Issue(int start, int end, String message, boolean unresolvedName) {
+        public Issue(int start, int end, String message) {
+            this(start, end, message, false);
+        }
+    }
     public record Document(String namespace, List<AnnotationCatalog.Import> imports, List<Use> uses, List<Issue> parseIssues) {
         public Use nameAt(int offset) {
             return uses.stream().filter(use -> use.start() <= offset && offset <= use.nameEnd()).findFirst().orElse(null);
@@ -37,28 +39,20 @@ public final class AnnotationSyntax {
 
     public static Document parse(String source) {
         if (source.indexOf('@') < 0) return new Document(null, List.of(), List.of(), List.of());
-        var offsets = new Offsets(source);
         var lexer = new mcfppLexer(CharStreams.fromString(source));
         lexer.removeErrorListeners();
-        var parser = new mcfppParser(new CommonTokenStream(lexer));
-        parser.removeErrorListeners();
-        var errors = new ArrayList<Issue>();
-        parser.addErrorListener(new BaseErrorListener() {
-            @Override public void syntaxError(Recognizer<?, ?> recognizer, Object offending, int line, int column,
-                                              String message, RecognitionException exception) {
-                if (offending instanceof Token token && token.getStartIndex() >= 0) {
-                    int start = offsets.at(token.getStartIndex());
-                    int end = offsets.at(token.getStopIndex() + 1);
-                    errors.add(new Issue(start, Math.max(start, end), message));
-                }
+        var parsed = SourceParser.parse(new CommonTokenStream(lexer), SourceParser.Mode.EDITOR);
+        var document = fromTree(source, parsed.root());
+        var issues = new ArrayList<Issue>();
+        for (var problem : parsed.problems()) {
+            int start = problem.span().start();
+            int end = problem.span().end();
+            if (document.uses().stream().anyMatch(use -> use.start() <= start && start <= use.end()) ||
+                    AnnotationEditorSites.argumentsAt(source, start) != null ||
+                    problem.message().equals("Expected ')' after annotation arguments")) {
+                int visibleStart = start == end && start > 0 ? Character.offsetByCodePoints(source, start, -1) : start;
+                issues.add(new Issue(visibleStart, end, problem.message()));
             }
-        });
-        var tree = parser.compilationUnit();
-        var document = fromTree(source, tree);
-        var issues = new ArrayList<>(document.parseIssues());
-        for (var issue : errors) {
-            if (document.uses().stream().anyMatch(use -> use.start() <= issue.start() && issue.start() <= use.end()) ||
-                    AnnotationEditorSites.argumentsAt(source, issue.start()) != null) issues.add(issue);
         }
         return new Document(document.namespace(), document.imports(), document.uses(), issues);
     }
@@ -70,14 +64,16 @@ public final class AnnotationSyntax {
         for (var declaration : tree.importDeclaration()) {
             if (declaration.importType() == null || declaration.importType().namespacePath() == null) continue;
             String owner = declaration.importType().namespacePath().getText();
-            String name = declaration.importType().getText().substring(owner.length() + 1);
+            String spelling = declaration.importType().getText();
+            if (spelling.length() <= owner.length() + 1) continue;
+            String name = spelling.substring(owner.length() + 1);
             String alias = declaration.AS() == null || declaration.Identifier().isEmpty() ? null : declaration.Identifier(0).getText();
             imports.add(new AnnotationCatalog.Import(owner, name, alias));
         }
         var collector = new Collector(new Offsets(source));
         collector.visit(tree);
         return new Document(namespace == null || namespace.namespacePath() == null ? null : namespace.namespacePath().getText(),
-                List.copyOf(imports), List.copyOf(collector.uses), List.copyOf(collector.issues));
+                List.copyOf(imports), List.copyOf(collector.uses), List.of());
     }
 
     public static List<Issue> issues(Document document, Map<String, Entry> visible, boolean catalogComplete) {
@@ -86,7 +82,10 @@ public final class AnnotationSyntax {
             var descriptor = AnnotationCatalog.resolve(visible, use.name(), use.target());
             String message = null;
             if (descriptor == null) {
-                if (catalogComplete || use.target() == Target.PARAMETER) message = "Unknown annotation '@" + use.name() + "'";
+                if (catalogComplete || use.target() == Target.PARAMETER) {
+                    issues.add(new Issue(use.start() + 1, use.nameEnd(), "Unknown annotation '@" + use.name() + "'", true));
+                }
+                continue;
             } else if (use.target() == null || !descriptor.accepts(use.target())) {
                 message = "@" + use.name() + " is not allowed on " + targetName(use.target());
             } else if (descriptor.unique() && use.repeated()) {
@@ -97,8 +96,6 @@ public final class AnnotationSyntax {
                     use.parameterType() != null && (NON_STRING_TYPES.contains(use.parameterType()) ||
                     use.parameterType().contains("<") || use.parameterType().startsWith("("))) {
                 message = "@" + use.name() + " requires a " + descriptor.parameterType() + " parameter";
-            } else if (use.arguments().stream().anyMatch(argument -> argument.type().equals("interpolated"))) {
-                message = "Annotation arguments require compile-time values";
             } else if (descriptor.signatures() != null && !descriptor.signatures().isEmpty() &&
                     descriptor.signatures().stream().noneMatch(signature -> matches(use.arguments(), signature))) {
                 var expected = descriptor.signatures().stream().map(signature -> descriptor.signature(use.name(), signature)).toList();
@@ -128,6 +125,7 @@ public final class AnnotationSyntax {
         for (int index = 0; index < arguments.size(); index++) {
             var argument = arguments.get(index);
             var parameter = parameters.get(index);
+            if (argument.type().equals("expression")) continue;
             if (!parameter.type().equals("any") && !parameter.type().equals(argument.type())) return false;
             if ("resourceKind".equals(parameter.values()) &&
                     (argument.literal() == null || !AnnotationCatalog.validResourceKind(argument.literal()))) return false;
@@ -138,7 +136,6 @@ public final class AnnotationSyntax {
     private static final class Collector extends mcfppParserBaseVisitor<Void> {
         private final Offsets offsets;
         private final List<Use> uses = new ArrayList<>();
-        private final List<Issue> issues = new ArrayList<>();
 
         private Collector(Offsets offsets) { this.offsets = offsets; }
 
@@ -196,20 +193,29 @@ public final class AnnotationSyntax {
 
         private void add(mcfppParser.AnnotationContext ctx, Target target, String parameterType, boolean duplicate, int manualFunctionOffset) {
             if (ctx.id == null || ctx.id.getStartIndex() < 0) return;
-            List<Argument> arguments = ctx.annotationArgs() == null ? List.of() :
-                    ctx.annotationArgs().value().stream().map(AnnotationSyntax::argument).toList();
+            var args = ctx.annotationArgs();
+            var expressions = args == null ? null : args.expressionList();
+            List<Argument> arguments = expressions == null ? List.of() :
+                    expressions.expression().stream().map(AnnotationSyntax::argument).toList();
             int start = offsets.at(ctx.start.getStartIndex());
             int nameEnd = offsets.at(ctx.id.getStopIndex() + 1);
             int end = ctx.stop == null ? nameEnd : Math.max(nameEnd, offsets.at(ctx.stop.getStopIndex() + 1));
             uses.add(new Use(ctx.id.getText(), start, end, nameEnd, target, parameterType, duplicate, arguments, manualFunctionOffset));
-            var args = ctx.annotationArgs();
-            if (args != null && (args.RPAREN() == null || args.RPAREN().getSymbol().getTokenIndex() < 0)) {
-                issues.add(new Issue(start, nameEnd, "Expected ')' after annotation arguments"));
-            }
         }
     }
 
-    private static Argument argument(mcfppParser.ValueContext value) {
+    public static mcfppParser.ValueContext literalValue(mcfppParser.ExpressionContext expression) {
+        ParseTree node = expression;
+        while (node != null) {
+            if (node instanceof mcfppParser.ValueContext literal) return literal;
+            node = node.getChildCount() == 1 ? node.getChild(0) : null;
+        }
+        return null;
+    }
+
+    private static Argument argument(mcfppParser.ExpressionContext expression) {
+        var value = literalValue(expression);
+        if (value == null) return new Argument("expression", null);
         if (value.LineString() != null) {
             var token = value.LineString().getText();
             return new Argument("string", token.length() < 2 ? null : token.substring(1, token.length() - 1));
@@ -217,7 +223,7 @@ public final class AnnotationSyntax {
         if (value.multiLineStringLiteral() != null) {
             boolean interpolated = value.multiLineStringLiteral().multiLineStringContent().stream()
                     .anyMatch(part -> part.multiLineStringExpression() != null);
-            return new Argument(interpolated ? "interpolated" : "string", null);
+            return new Argument(interpolated ? "expression" : "string", null);
         }
         var nbt = value.nbtValue();
         if (nbt != null) {
@@ -228,6 +234,7 @@ public final class AnnotationSyntax {
             if (nbt.nbtLong() != null) return new Argument("long", null);
             if (nbt.nbtFloat() != null) return new Argument("float", null);
             if (nbt.nbtDouble() != null) return new Argument("double", null);
+            if (nbt.nbtCompound() != null) return new Argument("object", null);
         }
         return new Argument("any", null);
     }

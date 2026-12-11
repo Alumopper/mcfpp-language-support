@@ -140,6 +140,10 @@
                          displayName="Unused MCFPP import" groupName="MCFPP"
                          enabledByDefault="true" level="WARNING"
                          implementationClass="top.mcfpp.intellij.lang.McfppUnusedImportInspection"/>
+        <localInspection language="MCFPP" shortName="McfppUnusedDeclaration"
+                         displayName="Unused MCFPP variable or function" groupName="MCFPP"
+                         enabledByDefault="true" level="WARNING"
+                         implementationClass="top.mcfpp.intellij.lang.McfppUnusedDeclarationInspection"/>
         <localInspection language="MCFPP" shortName="McfppUnresolvedReference"
                 displayName="Unresolved MCFPP reference" groupName="MCFPP"
                 enabledByDefault="true" level="ERROR"

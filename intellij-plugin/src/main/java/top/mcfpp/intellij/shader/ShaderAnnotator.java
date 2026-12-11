@@ -1,5 +1,6 @@
 package top.mcfpp.intellij.shader;
 
+import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.lang.annotation.*;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.PsiFile;
@@ -24,8 +25,10 @@ public final class ShaderAnnotator extends ExternalAnnotator<ShaderAnnotator.Wor
     @Override public void apply(@NotNull PsiFile file, List<GlslParser.Problem> problems, @NotNull AnnotationHolder holder) {
         for (var problem : problems) {
             if (problem.start() < 0 || problem.end() > file.getTextLength() || problem.start() >= problem.end()) continue;
-            holder.newAnnotation(HighlightSeverity.ERROR, problem.message())
-                    .range(new TextRange(problem.start(), problem.end())).create();
+            var annotation = holder.newAnnotation(HighlightSeverity.ERROR, problem.message())
+                    .range(new TextRange(problem.start(), problem.end()));
+            if (problem.unresolvedName()) annotation.highlightType(ProblemHighlightType.LIKE_UNKNOWN_SYMBOL);
+            annotation.create();
         }
     }
 }

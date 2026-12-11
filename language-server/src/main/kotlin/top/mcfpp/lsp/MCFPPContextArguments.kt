@@ -26,9 +26,7 @@ internal fun validateContextArguments(
     val explicit = linkedMapOf<String, Int>()
     for ((index, name) in names.withIndex()) {
         if (name == null) continue
-        if (target.contextParameters.none { it.name == name } && target.parameters.none { it.name == name }) {
-            report(range(arguments[index]), "Unknown named argument `$name`", "unknown")
-        } else if (explicit.putIfAbsent(name, index) != null && target.contextParameters.any { it.name == name }) {
+        if (target.contextParameters.any { it.name == name } && explicit.putIfAbsent(name, index) != null) {
             report(range(arguments[index]), "Duplicate context argument `$name`", "duplicate")
         }
     }

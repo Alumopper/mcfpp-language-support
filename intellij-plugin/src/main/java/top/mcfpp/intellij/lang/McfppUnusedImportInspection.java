@@ -24,6 +24,7 @@ public final class McfppUnusedImportInspection extends LocalInspectionTool {
                 List<McfppImportLayout.Entry> imports = McfppImportLayout.entries(source);
                 if (imports.isEmpty()) return;
                 var model = McfppFileModels.get(file);
+                var analysis = McfppFileModels.semanticAnalysis(file);
                 var tokens = McfppSourceTokens.lex(source).stream().filter(token -> !token.trivia()).toList();
                 Set<McfppImport> used = new HashSet<>();
                 boolean namespace = false;
@@ -37,25 +38,29 @@ public final class McfppUnusedImportInspection extends LocalInspectionTool {
                             imports.stream().anyMatch(entry -> entry.start() <= token.start() && token.start() < entry.end())) continue;
                     String previous = i == 0 ? "" : tokens.get(i - 1).text();
                     String next = i + 1 == tokens.size() ? "" : tokens.get(i + 1).text();
-                    if (previous.equals(".") || previous.equals(":")) continue;
+                    if (previous.equals(".") || previous.equals(":") &&
+                            analysis.qualifierColons().contains(tokens.get(i - 1).start())) continue;
+                    String name = McfppNames.canonical(token.text());
+                    if (imports.stream().noneMatch(entry -> entry.value().exposes(name))) continue;
                     PsiElement element = file.findElementAt(token.start());
                     if (element == null || McfppReferenceContributor.isNativeJavaTarget(element)) continue;
                     List<PsiElement> targets = McfppSymbolResolver.resolve(element);
                     for (var entry : imports) {
                         var imported = entry.value();
                         if (imported.isWildcard() && imported.alias() != null) {
-                            if (imported.alias().equals(token.text()) && next.equals(":")) used.add(imported);
-                        } else if (!next.equals(":") && imported.exposes(token.text()) &&
+                            if (imported.alias().equals(name) && next.equals(":") &&
+                                    analysis.qualifierColons().contains(tokens.get(i + 1).start())) used.add(imported);
+                        } else if (!next.equals(":") && imported.exposes(name) &&
                                 (targets.isEmpty() || targets.stream().anyMatch(target ->
                                         McfppFileModels.get(target.getContainingFile()).namespace().equals(imported.namespace()) &&
-                                        imported.originalName(token.text()).equals(target instanceof PsiNamedElement named
-                                                ? named.getName() : target.getText())))) {
+                                        imported.originalName(name).equals(target instanceof PsiNamedElement named
+                                                ? named.getName() : McfppNames.canonical(target.getText()))))) {
                             used.add(imported);
                         }
                     }
                 }
                 // Interpolations have compiler-specific lookup rules; retain potential imports rather than fading them.
-                var embedded = McfppFileModels.semanticAnalysis(file).embeddedRanges();
+                var embedded = analysis.embeddedRanges();
                 for (var entry : imports) {
                     if (embedded.stream().anyMatch(range -> entry.value().exposes(source.substring(range.startOffset(), range.endOffset())))) {
                         used.add(entry.value());

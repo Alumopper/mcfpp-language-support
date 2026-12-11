@@ -1,17 +1,32 @@
 import mcfpp.test:*
 
+const scene: PreviewWorld = {
+    players: [{ name: "MCFPPTest", position: [0, 64, 0], yaw: -90, pitch: 18 }]
+}
+
+data PreviewPlayer {
+    var name: string
+    var position: list<int>
+    var yaw: int
+    var pitch: int
+}
+
+data PreviewWorld {
+    var players: list<PreviewPlayer>
+}
+
 @BeforeEach
 func setup() {
     main()
 }
 
-@Test
+@Test(scene)
 func displayExists() {
     assertTrue(entityByUUID<ItemDisplay>(UUID("0-0-0-0-1")).exists())
 }
 
 // The failed assertion remains in the IDEA test tree, and its replay still opens.
-@Test
+@Test(scene)
 func failedPreview() {
     assertTrue(false)
 }

@@ -87,7 +87,8 @@ class MCFPPBasicsShowcaseTest {
             }
         """.trimIndent())
         check(main) { _, _, _, diagnostics ->
-            assertEquals(listOf("Undefined symbol `undefinedMember`"), diagnostics.filter { it.severity == DiagnosticSeverity.Error }.map { it.message })
+            assertEquals(listOf("Type `string` has no member `undefinedMember`"),
+                diagnostics.filter { it.severity == DiagnosticSeverity.Error }.map { it.message })
         }
     }
 
@@ -109,7 +110,7 @@ class MCFPPBasicsShowcaseTest {
             }
         """.trimIndent())
         check(main) { server, uri, source, diagnostics ->
-            assertEquals(listOf("Undefined symbol `missingTextMember`"),
+            assertEquals(listOf("Type `text` has no member `missingTextMember`"),
                 diagnostics.filter { it.severity == DiagnosticSeverity.Error }.map { it.message })
             val service = server.textDocumentService
             val document = TextDocumentIdentifier(uri)
@@ -143,6 +144,35 @@ class MCFPPBasicsShowcaseTest {
         check(main) { _, _, _, diagnostics ->
             assertTrue(diagnostics.any { it.message == "Undefined symbol `missingLimit`" }, diagnostics.toString())
             assertTrue(diagnostics.any { "expected `float`, found `string`" in it.message }, diagnostics.toString())
+        }
+    }
+
+    @Test fun `unknown named arguments point at the name and list the declared parameters`() {
+        val main = project().resolve("src/main/mcfpp/main.mcfpp")
+        main.writeText("""
+            func target(value: int) {}
+            func example() {
+                target(typo = 1)
+                target(value = "bad")
+                target(2)
+            }
+        """.trimIndent())
+        check(main) { server, uri, source, diagnostics ->
+            val unknown = diagnostics.single { it.code?.left == top.mcfpp.language.ReferenceDiagnostics.UNKNOWN_ARGUMENT }
+            assertEquals("Unknown argument `typo` for `target`. Available parameters: `value`.", unknown.message)
+            val start = source.indexOf("typo")
+            assertEquals(offsetToPosition(source, start), unknown.range.start)
+            assertEquals(offsetToPosition(source, start + "typo".length), unknown.range.end)
+            assertTrue(diagnostics.any {
+                "at parameter `value` (expected `int`, found `string`)" in it.message &&
+                    !top.mcfpp.language.ReferenceDiagnostics.isUnresolved(it.code?.left)
+            }, diagnostics.toString())
+            val hints = server.textDocumentService.inlayHint(
+                InlayHintParams(TextDocumentIdentifier(uri), Range(Position(0, 0), Position(source.lines().size, 0)))
+            ).get().filter { it.kind == InlayHintKind.Parameter }
+            val positional = hints.single()
+            assertEquals("value:", positional.label.left)
+            assertEquals(offsetToPosition(source, source.indexOf("target(2)") + "target(".length), positional.position)
         }
     }
 }

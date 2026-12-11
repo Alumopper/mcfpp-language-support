@@ -87,7 +87,8 @@ final class McfppExecutionProcessHandler extends ProcessHandler implements Dispo
             if(cancelled) return;
             message("Preparation complete. DSB output is available in the DSB tab.\n");
             runtimeActive=true;
-            runtime.notifyTextAvailable("Opening DSB render window (paused). Play advances ticks; Reset replays the entry point.\nRender files: "+session.directory+"\nDSB execution log: "+session.directory.resolve("dsb.log")+"\n",ProcessOutputTypes.SYSTEM);
+            runtime.notifyTextAvailable("Opening DSB render window "+(test ? "with autoplay." : "(paused). Play advances ticks.")+
+                " Reset replays the entry point.\nRender files: "+session.directory+"\nDSB execution log: "+session.directory.resolve("dsb.log")+"\n",ProcessOutputTypes.SYSTEM);
             viewportStarted.run();
             int viewportCode;
             try(var log=Files.newBufferedWriter(session.directory.resolve("dsb.log"))) {

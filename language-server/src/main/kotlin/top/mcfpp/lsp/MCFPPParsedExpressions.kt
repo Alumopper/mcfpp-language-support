@@ -38,7 +38,7 @@ private fun MCFPPDocumentAnalysis.argumentAt(offset: Int, source: String, includ
     if (leadingWhitespace < 0) return null
     val start = offset + leadingWhitespace
     if (start !in analysisText.indices) return null
-    return tree.findExpression(analysisText.codePointCount(0, start), source.trim(), includeLambda)
+    return tree.findExpression(positions.codePointOffset(start), source.trim(), includeLambda)
 }
 
 private fun ParserRuleContext.findExpression(

@@ -11,18 +11,26 @@ import com.intellij.psi.util.CachedValueProvider;
 import com.intellij.psi.util.CachedValuesManager;
 import org.jetbrains.annotations.NotNull;
 import top.mcfpp.language.VersionPreprocessor;
+import top.mcfpp.language.ReferenceDiagnostics;
 import java.util.*;
 
 /** Conservative native diagnostics: uncertain syntax and compiler-only resolution stay with the LSP. */
 public final class McfppUnresolvedReferenceInspection extends LocalInspectionTool {
     public static final String SHORT_NAME = "McfppUnresolvedReference";
-    public static final String DIAGNOSTIC_CODE = "mcfpp.undefined-symbol";
+    public static final String DIAGNOSTIC_CODE = ReferenceDiagnostics.UNDEFINED_SYMBOL;
     private static final Set<String> UNSUPPORTED_SYNTAX = Set.of("interface", "operator", "get", "set", "impl", "=>");
 
     @Override public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder, boolean onTheFly) {
         if (McfppLspState.isRunning(holder.getProject())) return PsiElementVisitor.EMPTY_VISITOR;
         return new PsiElementVisitor() {
             @Override public void visitElement(@NotNull PsiElement element) {
+                if (element.getContainingFile() instanceof McfppFile file && !DumbService.isDumb(file.getProject())) {
+                    String mismatch = McfppFactoryCalls.argumentMismatch(element, file);
+                    if (mismatch != null) {
+                        holder.registerProblem(element, mismatch, ProblemHighlightType.GENERIC_ERROR);
+                        return;
+                    }
+                }
                 if (!canCheck(element) || isResolved(element)) return;
                 List<LocalQuickFix> fixes = new ArrayList<>();
                 McfppFile file = (McfppFile) element.getContainingFile();

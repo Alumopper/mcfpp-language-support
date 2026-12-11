@@ -11,37 +11,9 @@ import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.SymbolKind
 import org.eclipse.lsp4j.WorkspaceSymbol
 import org.eclipse.lsp4j.jsonrpc.messages.Either
-import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.language.VersionPreprocessor
-
-private enum class ContainerKind {
-    TYPE,
-    FUNCTION,
-    BLOCK
-}
-
-private data class ContainerFrame(
-    val name: String,
-    val kind: ContainerKind
-)
-
-private data class PendingContainer(
-    val name: String,
-    val kind: ContainerKind
-)
-
-private data class MergedSymbolKey(
-    val name: String,
-    val kind: SymbolKind,
-    val line: Int,
-    val character: Int,
-    val containerName: String?,
-    val receiverType: String?,
-    val parameters: List<MCFPPFunctionParameter>
-)
-
-private data class TopLevelSymbolKey(val name: String, val kind: SymbolKind, val line: Int, val character: Int)
+import top.mcfpp.syntax.SourcePositions
 
 data class MCFPPImport(
     val namespace: String,
@@ -203,6 +175,8 @@ data class MCFPPDocumentAnalysis(
     val commandText: Map<Int, List<Range>> = emptyMap(),
     val isCompletionFragment: Boolean = false,
     val completionHeader: mcfppParser.CompilationUnitContext? = null,
+    val recoveryRanges: List<Range> = emptyList(),
+    private val sourcePositions: SourcePositions? = null,
     internal val physicalFile: java.nio.file.Path? = runCatching {
         val path = java.nio.file.Path.of(java.net.URI.create(uri)).normalize()
         runCatching { path.toRealPath() }.getOrDefault(path)
@@ -213,11 +187,13 @@ data class MCFPPDocumentAnalysis(
     internal val lambdasWithInferredParameters by lazy { collectUntypedLambdas(compilationUnit) }
     internal val callbackArgumentSites by lazy { indexCallbackArguments(this) }
     internal val parametersByScope by lazy { symbols.filter { it.isParameter }.groupBy { it.enclosingFunctionScopeId } }
+    internal val positions by lazy { sourcePositions ?: SourcePositions(analysisText) }
 
     internal fun scopeById(id: String?): MCFPPScopeRegion? = scopesById[id]
 
     fun withoutParseTree(): MCFPPDocumentAnalysis =
-        if (compilationUnit == null && completionHeader == null) this else copy(compilationUnit = null, completionHeader = null)
+        if (compilationUnit == null && completionHeader == null) this else
+            copy(compilationUnit = null, completionHeader = null, sourcePositions = null)
 
     fun line(line: Int): String = lines.getOrElse(line) { "" }
 
@@ -349,230 +325,45 @@ object MCFPPDocumentIndex {
         return top.mcfpp.language.EntityBuiltins.factoryType(trimmed)
     }
 
-    private val namespacePattern = Regex("^\\s*namespace\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)")
-    private val typeAliasPattern = Regex("^\\s*typealias\\s+(.+?)\\s+as\\s+([A-Za-z_][A-Za-z0-9_]*)")
-    private val dataPattern = Regex("^\\s*(?:(?:final|abstract)\\s+)?(?:object\\s+)?(?:data|entity)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b")
-    private val enumPattern = Regex("^\\s*enum\\s+([A-Za-z_][A-Za-z0-9_]*)\\b")
-    private val functionPattern = Regex("^\\s*(?:entity\\s+)?(?:inline\\s+|const\\s+)?func\\s+(?:([A-Za-z_][A-Za-z0-9_<>!?|:&\\[\\]]*)\\s*\\.\\s*)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?:<[^>]*>\\s*)?\\(")
-    private val constructorPattern = Regex("^\\s*(?:constructor|new)\\s*\\(")
-    private val variablePattern = Regex("^\\s*(?:var|const|external|import\\s+var)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?::\\s*([^=;]+?))?(?:\\s*=.*)?;?$")
-    private val memberFieldPattern = Regex("^\\s*(?:(?:public|protected|private)\\s+)?(?:entity\\s+)?(?:var|const)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?::\\s*([^={;]+?))?(?:\\s*(?:=|\\{|;|$))")
-    private val enumMemberPattern = Regex("^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(?:=|,|$)")
-    private val entityTemplatePattern = Regex("^\\s*(?:(?:final|abstract)\\s+)?entity\\b")
-    private val entityFunctionPattern = Regex("^\\s*entity\\b")
-    private val entityMemberPattern = Regex("^\\s*(?:(?:public|protected|private)\\s+)?entity\\b")
-
     fun analyze(
         uri: String, text: String, targetVersion: String = VersionPreprocessor.DEFAULT_VERSION,
         checkCurrent: (() -> Unit)? = null
     ): MCFPPDocumentAnalysis {
-        val symbols = mutableListOf<MCFPPSymbol>()
-        val variables = linkedMapOf<String, String?>()
-        val typeMembers = linkedMapOf<String, MutableList<MCFPPSymbol>>()
-        val topLevelSymbols = mutableListOf<MCFPPSymbol>()
-        val originalText = text.replace("\r\n", "\n")
-        val preprocessorDiagnostics = mutableListOf<Diagnostic>()
+        val original = text.replace("\r\n", "\n")
         val preprocessed = try {
-            VersionPreprocessor.preprocess(originalText, targetVersion)
+            VersionPreprocessor.preprocessEditor(original, targetVersion)
         } catch (error: VersionPreprocessor.Error) {
-            val line = (error.line - 1).coerceAtLeast(0)
-            val content = originalText.split('\n').getOrElse(line) { "" }
-            val start = content.indexOf('#').coerceAtLeast(0)
-            preprocessorDiagnostics += Diagnostic(
-                Range(Position(line, start), Position(line, content.length.coerceAtLeast(start + 1))),
-                error.message, DiagnosticSeverity.Error, "mcfpp"
-            )
-            VersionPreprocessor.Result(originalText, emptyList(), emptyList())
+            VersionPreprocessor.EditorResult(VersionPreprocessor.Result(original, emptyList(), emptyList()), listOf(error))
         }
-        val normalizedText = preprocessed.text()
-        val lines = normalizedText.split("\n")
-        val containers = ArrayDeque<ContainerFrame>()
-
-        var namespaceName: String? = null
-        var pendingContainer: PendingContainer? = null
-
-        lines.forEachIndexed { lineIndex, rawLine ->
-            var line = rawLine
-
-            line = stripInlineComment(line)
-            if (line.isBlank()) {
-                pendingContainer = updateContainerStack(line, containers, pendingContainer)
-                return@forEachIndexed
-            }
-
-            val currentType = containers.lastOrNull { it.kind == ContainerKind.TYPE }?.name
-            val currentFunction = containers.lastOrNull { it.kind == ContainerKind.FUNCTION }?.name
-            val effectiveContainer = currentFunction ?: currentType
-
-            namespacePattern.find(line)?.let { match ->
-                val name = match.groupValues[1]
-                namespaceName = name
-                val symbol = createSymbol(uri, lineIndex, normalizedText, line, name, SymbolKind.Namespace, name, null, null, true, name)
-                symbols += symbol
-                topLevelSymbols += symbol
-            }
-
-            typeAliasPattern.find(line)?.let { match ->
-                val target = match.groupValues[2]
-                val detail = match.groupValues[1].trim()
-                val symbol = createSymbol(uri, lineIndex, normalizedText, line, target, SymbolKind.TypeParameter, detail, null, detail, true, namespaceName)
-                symbols += symbol
-                topLevelSymbols += symbol
-            }
-
-            val typeMatch = dataPattern.find(line) ?: enumPattern.find(line)
-            if (typeMatch != null) {
-                val name = typeMatch.groupValues[1]
-                val kind = when {
-                    line.contains("enum") -> SymbolKind.Enum
-                    else -> SymbolKind.Class
-                }
-                val entityTemplate = entityTemplatePattern.containsMatchIn(line)
-                val symbol = createSymbol(uri, lineIndex, normalizedText, line, name, kind, null, null, name, true, namespaceName)
-                    .copy(isEntityTemplate = entityTemplate)
-                symbols += symbol
-                topLevelSymbols += symbol
-                if (line.contains("{")) {
-                    pendingContainer = PendingContainer(name, ContainerKind.TYPE)
-                }
-            }
-
-            functionPattern.find(line)?.let { match ->
-                val receiver = match.groups[1]?.value?.trim().takeIf { !it.isNullOrBlank() }
-                val name = match.groups[2]?.value ?: return@let
-                val kind = if (currentType != null || receiver != null) SymbolKind.Method else SymbolKind.Function
-                val symbol = createSymbol(uri, lineIndex, normalizedText, line, name, kind, null, currentType, null, currentType == null, namespaceName)
-                    .copy(receiverType = receiver, isEntityMember = entityFunctionPattern.containsMatchIn(line))
-                symbols += symbol
-                if (symbol.topLevel) {
-                    topLevelSymbols += symbol
-                }
-                val memberOwner = receiver ?: currentType
-                if (memberOwner != null && currentFunction == null) {
-                    typeMembers.getOrPut(memberOwner) { mutableListOf() } += symbol
-                }
-                if (line.contains("{")) {
-                    pendingContainer = PendingContainer(name, ContainerKind.FUNCTION)
-                }
-            }
-
-            if (constructorPattern.containsMatchIn(line) && currentType != null) {
-                val symbol = createSymbol(uri, lineIndex, normalizedText, line, currentType, SymbolKind.Constructor, null, currentType, currentType, false, namespaceName)
-                symbols += symbol
-                typeMembers.getOrPut(currentType) { mutableListOf() } += symbol
-                if (line.contains("{")) {
-                    pendingContainer = PendingContainer(currentType, ContainerKind.FUNCTION)
-                }
-            }
-
-            val variableMatch = when {
-                currentType != null && currentFunction == null -> memberFieldPattern.find(line)
-                else -> variablePattern.find(line)
-            }
-            variableMatch?.let { match ->
-                val name = match.groupValues[1]
-                if (name !in keywords) {
-                    val typeName = match.groups[2]?.value?.trim()?.takeIf { it.isNotBlank() }
-                    variables[name] = typeName
-                    val kind = if (currentType != null && currentFunction == null) SymbolKind.Field else SymbolKind.Variable
-                    val symbol = createSymbol(uri, lineIndex, normalizedText, line, name, kind, typeName, effectiveContainer, typeName,
-                        currentType == null && currentFunction == null, namespaceName)
-                        .copy(isEntityMember = entityMemberPattern.containsMatchIn(line))
-                    symbols += symbol
-                    if (symbol.topLevel) {
-                        topLevelSymbols += symbol
-                    }
-                    if (currentType != null && currentFunction == null) {
-                        typeMembers.getOrPut(currentType) { mutableListOf() } += symbol
-                    }
-                }
-            }
-
-            if (currentType != null && currentFunction == null && containers.lastOrNull()?.name == currentType && containers.lastOrNull()?.kind == ContainerKind.TYPE) {
-                if (enumMemberPattern.matches(line.trim()) && !line.contains("func") && !line.contains("var") && !line.contains("data")) {
-                    val memberName = enumMemberPattern.find(line.trim())?.groupValues?.get(1)
-                    if (!memberName.isNullOrBlank()) {
-                        val symbol = createSymbol(uri, lineIndex, normalizedText, line, memberName, SymbolKind.EnumMember, null, currentType, currentType, false, namespaceName)
-                        symbols += symbol
-                        typeMembers.getOrPut(currentType) { mutableListOf() } += symbol
-                    }
-                }
-            }
-
-            pendingContainer = updateContainerStack(line, containers, pendingContainer)
-        }
-
-        val parserSemantic = MCFPPParserSemanticExtractor.extractNormalized(uri, normalizedText, checkCurrent)
-        val parserErrorsByLine = parserSemantic.diagnostics.mapTo(mutableSetOf()) { it.range.start.line }
-        fun returnTypeFallback(symbol: MCFPPSymbol): MCFPPSymbol {
-            if (symbol.kind !in setOf(SymbolKind.Function, SymbolKind.Method) || symbol.typeName != null ||
-                symbol.range.start.line !in parserErrorsByLine) return symbol
-            val line = lines.getOrElse(symbol.range.start.line) { return symbol }
-            val returnType = extractReturnType(line) ?: return symbol
-            return symbol.copy(detail = returnType, typeName = returnType)
-        }
-        val parserSymbols = parserSemantic.symbols.map(::returnTypeFallback)
-        val parserSymbolsByDeclaration = parserSymbols.associateBy(::semanticDeclarationKey)
-        val parserDeclarationKeys = parserSymbolsByDeclaration.keys
-        val fallbackSymbols = symbols
-            .filterNot { semanticDeclarationKey(it) in parserDeclarationKeys }
-            .mapNotNull { symbol ->
-                if (symbol.kind != SymbolKind.Variable || symbol.topLevel) return@mapNotNull symbol
-                val scope = parserSemantic.scopeRegions
-                    .filter { it.kind == MCFPPScopeKind.BLOCK && containsPosition(it.range, symbol.range.start) }
-                    .maxWithOrNull(compareBy({ it.range.start.line }, { it.range.start.character }))
-                    ?: return@mapNotNull null
-                symbol.copy(enclosingFunctionScopeId = scope.id)
-            }
-            .map(::returnTypeFallback)
-        fun useParserFallback(symbol: MCFPPSymbol): MCFPPSymbol =
-            parserSymbolsByDeclaration[semanticDeclarationKey(symbol)] ?: symbol
-        val mergedSymbols = (parserSymbols + fallbackSymbols)
-            .distinctBy(::mergedSymbolKey)
-        val mergedVariables = linkedMapOf<String, String?>().apply {
-            putAll(variables)
-            parserSemantic.variables.forEach { (name, typeName) ->
-                this[name] = typeName ?: this[name]
+        val active = preprocessed.source()
+        val semantic = MCFPPParserSemanticExtractor.extractNormalized(uri, active.text(), checkCurrent)
+        val positions = semantic.sourcePositions ?: SourcePositions(active.text())
+        val errors = if (preprocessed.errors().isEmpty()) emptyList() else {
+            val lines = original.lines()
+            preprocessed.errors().map { error ->
+                val line = (error.line - 1).coerceIn(lines.indices)
+                val content = lines[line]
+                val start = content.indexOf('#').coerceAtLeast(0)
+                Diagnostic(Range(Position(line, start), Position(line, content.length)), error.message,
+                    DiagnosticSeverity.Error, "mcfpp").apply { setCode("mcfpp.version-directive") }
             }
         }
-        val mergedTypeMembers = linkedMapOf<String, List<MCFPPSymbol>>()
-        (typeMembers.keys + parserSemantic.typeMembers.keys).forEach { owner ->
-            mergedTypeMembers[owner] = (
-                parserSemantic.typeMembers[owner].orEmpty().map(::useParserFallback) +
-                    typeMembers[owner].orEmpty().filterNot { semanticDeclarationKey(it) in parserDeclarationKeys }
-                )
-                .distinctBy(::mergedSymbolKey)
-        }
-        val mergedTopLevelSymbols = (
-            parserSemantic.topLevelSymbols.map(::useParserFallback) +
-                topLevelSymbols.filterNot { semanticDeclarationKey(it) in parserDeclarationKeys }
-            )
-            .distinctBy { TopLevelSymbolKey(it.name, it.kind, it.range.start.line, it.range.start.character) }
         return MCFPPDocumentAnalysis(
-            uri = uri,
-            text = originalText,
-            namespaceName = parserSemantic.compilationUnit?.namespaceDeclaration()?.namespacePath()?.text ?: namespaceName,
-            imports = parsedImports(parserSemantic.compilationUnit),
-            symbols = mergedSymbols,
-            variables = mergedVariables,
-            typeMembers = mergedTypeMembers,
-            topLevelSymbols = mergedTopLevelSymbols,
-            referencesByName = parserSemantic.referencesByName,
-            declarationsByName = mergedSymbols.groupBy { it.name },
-            referenceOccurrencesByName = parserSemantic.referenceOccurrencesByName,
-            scopeRegions = parserSemantic.scopeRegions,
-            parserDiagnostics = preprocessorDiagnostics + parserSemantic.diagnostics,
-            analysisText = normalizedText,
-            targetVersion = targetVersion,
-            versionDirectives = preprocessed.directives().map { directive ->
-                Range(offsetToPosition(originalText, directive.start()), offsetToPosition(originalText, directive.end()))
-            },
-            compilationUnit = parserSemantic.compilationUnit,
-            commandText = parserSemantic.commandText
+            uri = uri, text = original,
+            namespaceName = semantic.compilationUnit?.namespaceDeclaration()?.namespacePath()?.text,
+            imports = parsedImports(semantic.compilationUnit, positions),
+            symbols = semantic.symbols, variables = semantic.variables, typeMembers = semantic.typeMembers,
+            topLevelSymbols = semantic.topLevelSymbols, referencesByName = semantic.referencesByName,
+            declarationsByName = semantic.symbols.groupBy { it.name },
+            referenceOccurrencesByName = semantic.referenceOccurrencesByName, scopeRegions = semantic.scopeRegions,
+            parserDiagnostics = errors + semantic.diagnostics, analysisText = active.text(), targetVersion = targetVersion,
+            versionDirectives = active.directives().map { positions.range(SourcePositions.Span(it.start(), it.end())) },
+            compilationUnit = semantic.compilationUnit, commandText = semantic.commandText,
+            recoveryRanges = semantic.recoveryRanges, sourcePositions = positions
         )
     }
 
-    private fun parsedImports(unit: mcfppParser.CompilationUnitContext?): List<MCFPPImport> =
+    private fun parsedImports(unit: mcfppParser.CompilationUnitContext?, positions: SourcePositions): List<MCFPPImport> =
         unit?.importDeclaration().orEmpty().mapNotNull { declaration ->
             val item = declaration.importType() ?: return@mapNotNull null
             val namespace = item.namespacePath()?.text ?: return@mapNotNull null
@@ -584,117 +375,8 @@ object MCFPPDocumentIndex {
             val alias = declaration.Identifier(0)?.symbol?.takeIf { declaration.AS() != null && it.startIndex >= 0 }
             val source = declaration.Identifier(if (declaration.AS() == null) 0 else 1)?.symbol
                 ?.takeIf { declaration.FROM() != null && it.startIndex >= 0 }?.text
-            val range = alias?.let {
-                val start = Position(it.line - 1, it.charPositionInLine)
-                Range(start, Position(start.line, start.character + it.text.length))
-            }
+            val range = alias?.let { positions.range(positions.span(it)) }
             MCFPPImport(namespace, name, alias?.text?.let(IdentifierSyntax::canonicalName),
                 source?.let(IdentifierSyntax::canonicalName), range)
         }
-
-    private fun semanticDeclarationKey(symbol: MCFPPSymbol): String = listOf(
-        symbol.name,
-        symbol.kind.name,
-        symbol.range.start.line,
-        symbol.containerName.orEmpty(),
-        symbol.receiverType.orEmpty()
-    ).joinToString("|")
-
-    private fun mergedSymbolKey(symbol: MCFPPSymbol) = MergedSymbolKey(
-        symbol.name, symbol.kind, symbol.range.start.line, symbol.range.start.character,
-        symbol.containerName, symbol.receiverType, symbol.parameters
-    )
-
-    private fun offsetToPosition(text: String, offset: Int): Position {
-        val line = text.take(offset).count { it == '\n' }
-        val previousNewline = text.lastIndexOf('\n', (offset - 1).coerceAtLeast(0))
-        return Position(line, offset - previousNewline - 1)
-    }
-
-    private fun updateContainerStack(
-        line: String,
-        containers: ArrayDeque<ContainerFrame>,
-        pendingContainer: PendingContainer?
-    ): PendingContainer? {
-        val opens = line.count { it == '{' }
-        val closes = line.count { it == '}' }
-        var nextPending = pendingContainer
-
-        if (opens > 0) {
-            if (nextPending != null) {
-                containers.addLast(ContainerFrame(nextPending.name, nextPending.kind))
-                repeat(opens - 1) {
-                    containers.addLast(ContainerFrame("<block>", ContainerKind.BLOCK))
-                }
-                nextPending = null
-            } else {
-                repeat(opens) {
-                    containers.addLast(ContainerFrame("<block>", ContainerKind.BLOCK))
-                }
-            }
-        }
-
-        repeat(closes) {
-            if (containers.isNotEmpty()) {
-                containers.removeLast()
-            }
-        }
-
-        return nextPending
-    }
-
-    private fun createSymbol(
-        uri: String,
-        lineIndex: Int,
-        text: String,
-        line: String,
-        name: String,
-        kind: SymbolKind,
-        detail: String?,
-        containerName: String?,
-        typeName: String?,
-        topLevel: Boolean,
-        namespaceName: String?
-    ): MCFPPSymbol {
-        val start = line.indexOf(name).coerceAtLeast(0)
-        val range = Range(Position(lineIndex, start), Position(lineIndex, start + name.length))
-        return MCFPPSymbol(
-            uri = uri,
-            name = name,
-            kind = kind,
-            range = range,
-            detail = detail,
-            containerName = containerName,
-            typeName = typeName,
-            topLevel = topLevel,
-            documentation = MCFPPDocumentation.findDocumentationBefore(text, lineIndex),
-            namespaceName = namespaceName
-        )
-    }
-
-    private fun extractReturnType(line: String): String? {
-        val lexer = mcfppLexer(org.antlr.v4.runtime.CharStreams.fromString(line)).apply { removeErrorListeners() }
-        val parser = mcfppParser(org.antlr.v4.runtime.CommonTokenStream(lexer)).apply { removeErrorListeners() }
-        val function = parser.functionDeclarationPart()
-        return if (function.typePredicate() != null) "bool" else function.functionReturnType()?.text
-    }
-
-    private fun stripInlineComment(line: String): String {
-        if (line.trimStart().startsWith("/") && !line.trimStart().startsWith("//")) {
-            return line
-        }
-
-        var inSingle = false
-        var inDouble = false
-        for (index in line.indices) {
-            val char = line[index]
-            val escaped = index > 0 && line[index - 1] == '\\'
-            when {
-                char == '\'' && !escaped && !inDouble -> inSingle = !inSingle
-                char == '"' && !escaped && !inSingle -> inDouble = !inDouble
-                line.startsWith("//", index) && !inSingle && !inDouble -> return line.substring(0, index)
-            }
-        }
-        return line
-    }
 }

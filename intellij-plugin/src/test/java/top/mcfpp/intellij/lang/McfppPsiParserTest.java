@@ -10,6 +10,14 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public final class McfppPsiParserTest extends BasePlatformTestCase {
+    public void testIncompleteParametersKeepTheFollowingFunction() {
+        myFixture.configureByText(McfppFileType.INSTANCE, "func first(value: int\nfunc next() {}");
+        var declarations = PsiTreeUtil.findChildrenOfType(myFixture.getFile(), McfppNamedElement.class);
+        assertEquals(java.util.Set.of("first", "next"), declarations.stream()
+                .filter(element -> element.getNode().getElementType() == McfppElementTypes.FUNCTION_DECLARATION)
+                .map(McfppNamedElement::getName).collect(Collectors.toSet()));
+    }
+
     public void testImportedVariablesCreateVariableDeclarationNodes() {
         myFixture.configureByText(McfppFileType.INSTANCE, "import var imported: int\nimport var compact:int");
         var declarations = PsiTreeUtil.findChildrenOfType(myFixture.getFile(), McfppNamedElement.class);

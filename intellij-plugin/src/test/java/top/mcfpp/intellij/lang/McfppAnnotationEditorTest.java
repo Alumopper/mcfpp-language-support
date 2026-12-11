@@ -71,8 +71,9 @@ public final class McfppAnnotationEditorTest extends McfppJavaFixtureTestCase {
         assertTrue(myFixture.doHighlighting().stream().anyMatch(info ->
                 "Expected ')' after annotation arguments".equals(info.getDescription())));
         myFixture.configureByText("annotation.mcfpp", "func inspect(@Resource(,) id: string) {}\n");
-        assertTrue(myFixture.doHighlighting().stream().anyMatch(info -> info.getDescription() != null &&
-                info.getDescription().contains("input")));
+        var highlights = myFixture.doHighlighting();
+        assertTrue(highlights.toString(), highlights.stream().anyMatch(info -> info.getDescription() != null &&
+                info.getDescription().startsWith("Unexpected ','")));
     }
 
     public void testProjectAnnotationAliasResolvesToItsProviderSource() {

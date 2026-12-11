@@ -44,7 +44,7 @@ final class McfppFormattingBlock extends AbstractBlock {
         this.settings = settings;
         this.indent = indent;
         this.root = root;
-        this.annotationColons = root ? McfppDeclarationSyntax.annotationColons(node.getText()) : Set.of();
+        this.annotationColons = root ? McfppDeclarationSyntax.colons(node.getText()).annotations() : Set.of();
     }
 
     static McfppFormattingBlock root(ASTNode node, CodeStyleSettings settings) {

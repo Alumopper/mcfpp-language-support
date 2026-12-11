@@ -20,12 +20,15 @@ final class McfppDeclarationSyntax {
         return isAnnotationAfter(tokens, tokens.size() - 1);
     }
 
-    static Set<Integer> annotationColons(CharSequence source) {
+    record Colons(Set<Integer> annotations, Set<Integer> qualifiers) {}
+
+    static Colons colons(CharSequence source) {
         String text = source.toString();
-        if (text.indexOf(':') < 0) return Set.of();
+        if (text.indexOf(':') < 0) return new Colons(Set.of(), Set.of());
         List<McfppSourceTokens.Token> tokens = McfppSourceTokens.lex(text).stream()
                 .filter(token -> !token.trivia()).toList();
         Set<Integer> result = new HashSet<>();
+        Set<Integer> qualifiers = new HashSet<>();
         for (int index = 0; index < tokens.size(); index++) {
             if (tokens.get(index).type() == McfppTokenTypes.COLON && isAnnotationAfter(tokens, index - 1)) {
                 result.add(tokens.get(index).start());
@@ -42,14 +45,15 @@ final class McfppDeclarationSyntax {
             if (token.getType() != mcfppParser.COLON || token.getStartIndex() < 0) return;
             int offset = offsets == null ? token.getStartIndex() : offsets[token.getStartIndex()];
             switch (node.getParent()) {
-                case mcfppParser.ClassNameContext ignored -> result.remove(offset);
-                case mcfppParser.NamespaceIDContext ignored -> result.remove(offset);
-                case mcfppParser.ImportTypeContext ignored -> result.remove(offset);
+                case mcfppParser.ClassNameContext ignored -> qualifiers.add(offset);
+                case mcfppParser.NamespaceIDContext ignored -> qualifiers.add(offset);
+                case mcfppParser.ImportTypeContext ignored -> qualifiers.add(offset);
                 case mcfppParser.CompoundDeclarationContext ignored -> result.add(offset);
                 default -> { }
             }
         });
-        return Set.copyOf(result);
+        result.removeAll(qualifiers);
+        return new Colons(Set.copyOf(result), Set.copyOf(qualifiers));
     }
 
     private static int[] utf16Offsets(String source) {

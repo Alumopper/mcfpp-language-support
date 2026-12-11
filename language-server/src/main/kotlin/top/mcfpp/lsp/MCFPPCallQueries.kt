@@ -22,8 +22,9 @@ internal class MCFPPCallQueries(private val workspace: MCFPPWorkspaceView) {
         }
         val symbols = when (context.qualifierSeparator) {
             '.' -> {
-                val receiverType = context.qualifier?.let { resolveReceiverTypeAt(analysis, it, position) }
-                    ?: return emptyList()
+                val receiver = context.qualifier ?: return emptyList()
+                if (context.name == "new" && !workspace.factoryTypeReceiver(analysis, receiver, position)) return emptyList()
+                val receiverType = resolveReceiverTypeAt(analysis, receiver, position) ?: return emptyList()
                 val members = workspace.accessibleMemberSymbolsForType(analysis, receiverType, position)
                     .filter { it.name == context.name }
                 members.filter { it.kind in CALLABLE_SYMBOL_KINDS }.ifEmpty {

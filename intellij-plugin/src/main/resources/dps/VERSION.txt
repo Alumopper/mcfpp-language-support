@@ -1,7 +1,7 @@
 Datapack Sandbox 1.3.0
 Source: https://github.com/Alumopper/DatapackSandbox
-Commit: 95515fc77621c6bd7af100ec4ec676b46bbb16dc
-JAR SHA-256: b98bb3df13d331438a07d7caed2de10ef3426c418e9f0b58394421a0d7fe6e23
+Commit: 934ffc90c7da3b8324a861d3519e47663842b7af
+JAR SHA-256: 729bb5e132a43b28ccb75c055fb216d0571d81ed65abe780ffe4f3e76ace796d
 Build: JDK 25, ./gradlew :cli:fatJar
 Default Minecraft profile: 26.3
 Live debug JSONL protocol: 1

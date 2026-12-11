@@ -5,6 +5,8 @@ import com.intellij.execution.configurations.ConfigurationTypeUtil;
 import com.intellij.testFramework.fixtures.BasePlatformTestCase;
 import org.jdom.Element;
 import javax.swing.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 public final class McfppRenderIntegrationTest extends BasePlatformTestCase {
     private McfppRunConfiguration configuration(McfppTask task) {
@@ -93,6 +95,40 @@ public final class McfppRenderIntegrationTest extends BasePlatformTestCase {
         configuration.arguments="--tests=demo:*";
         try { McfppRenderSession.target(configuration); fail("Wildcard test was accepted"); }
         catch(IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("Select one")); }
+    }
+
+    public void testTestRenderPassesFixturesAndAutoplayToViewport() throws Exception {
+        Path root=com.intellij.openapi.util.io.FileUtil.createTempDirectory("mcfpp-render",null,true).toPath();
+        Path output=Files.createDirectories(root.resolve("build"));
+        Path pack=Files.createDirectories(output.resolve("test-pack"));
+        Files.writeString(root.resolve("mcfpp.toml"),"schema = 1\nname = \"test-pack\"\n");
+        Files.writeString(pack.resolve("pack.mcmeta"),"""
+                {"pack":{"pack_format":81,"description":"render integration fixture"}}
+                """);
+        Path metadata=McfppRenderSession.metadata(output,true);
+        Files.createDirectories(metadata.getParent());
+        var index=new com.google.gson.JsonObject();
+        index.addProperty("version","1.21.8");
+        index.addProperty("pack",pack.toString());
+        Files.writeString(metadata,index.toString());
+        Files.writeString(output.resolve("tests/mcfpp/discovery.json"),"""
+                {"tests":[{"id":"demo:sample","function":"demo:sample","before":["demo:setup"],"after":["demo:cleanup"],
+                "worldFixtures":[{"players":[{"name":"MCFPPTest","position":[0,64,0]}]},
+                                  {"players":[{"name":"MCFPPTest","position":[8,70,4],"yaw":90}]}]}]}
+                """);
+        try(var session=McfppRenderSession.prepare(root,output,true,"demo:sample")) {
+            assertNotNull(session);
+            var arguments=session.viewportArguments(root,"","");
+            assertTrue(arguments.contains("--autoplay"));
+            assertEquals("MCFPPTest",arguments.get(arguments.indexOf("--camera-player")+1));
+            assertEquals(2,java.util.Collections.frequency(arguments,"--world-fixture"));
+            Path fixture=Path.of(arguments.get(arguments.lastIndexOf("--world-fixture")+1));
+            assertTrue(fixture.startsWith(session.directory));
+            var config=McfppRenderSession.read(fixture);
+            assertEquals(90,config.getAsJsonArray("players").get(0).getAsJsonObject().get("yaw").getAsInt());
+            String script=Files.readString(session.pack.resolve("data/mcfpp_render/function/entry.mcfunction"));
+            assertTrue(script.indexOf("function demo:setup") < script.indexOf("function demo:sample"));
+        }
     }
 
     public void testManualRunUsesTheCompilerEntrypoint() throws Exception {

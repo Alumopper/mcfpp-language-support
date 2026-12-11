@@ -9,6 +9,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.NotNull;
+import top.mcfpp.intellij.lang.McfppLspState;
 import top.mcfpp.intellij.tooling.McfppSettings;
 
 public final class McfppLintAnnotator extends ExternalAnnotator<McfppLintAnnotator.Input,McfppLintAnnotator.Result> {
@@ -28,9 +29,11 @@ public final class McfppLintAnnotator extends ExternalAnnotator<McfppLintAnnotat
         if(result==null) return;
         var document=file.getViewProvider().getDocument();
         if(document==null || document.getModificationStamp()!=result.input().stamp()) return;
+        boolean lspRunning = McfppLspState.isRunning(file.getProject());
         for(JsonElement value:result.diagnostics()) {
             var diagnostic=value.getAsJsonObject();
             String rule=diagnostic.get("ruleId").getAsString();
+            if (lspRunning && "syntax/unmatched-delimiter".equals(rule)) continue;
             int start=Math.max(0,Math.min(document.getTextLength(),diagnostic.get("start").getAsInt()));
             int end=Math.max(start,Math.min(document.getTextLength(),diagnostic.get("end").getAsInt()));
             var annotation=holder.newAnnotation("error".equals(diagnostic.get("severity").getAsString()) ? HighlightSeverity.ERROR : HighlightSeverity.WARNING,

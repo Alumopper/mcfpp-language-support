@@ -55,7 +55,9 @@ record McfppCallContext(
             readOnlyOpen = findReadOnlyOpen(readOnlyClose);
             callee = readOnlyOpen == null ? null : previousCodeLeaf(readOnlyOpen);
         }
-        if (callee == null || type(callee) != McfppTokenTypes.IDENTIFIER &&
+        var qualifier = callee == null ? null : previousCodeLeaf(callee);
+        boolean factory = callee != null && "new".equals(callee.getText()) && type(qualifier) == McfppTokenTypes.DOT;
+        if (callee == null || !factory && type(callee) != McfppTokenTypes.IDENTIFIER &&
                 !(type(callee) == McfppTokenTypes.TYPE_KEYWORD && top.mcfpp.language.VectorTypes.isSpelling(callee.getText()))) return null;
         if (McfppFileModels.get(file).declarationAt(callee.getTextOffset()) != null) return null;
         return new McfppCallContext(
@@ -207,7 +209,7 @@ record McfppCallContext(
     }
 
     private static @Nullable IElementType type(PsiElement element) {
-        return element.getNode() == null ? null : element.getNode().getElementType();
+        return element == null || element.getNode() == null ? null : element.getNode().getElementType();
     }
 
     record Argument(@NotNull String text, int startOffset, int endOffset) {

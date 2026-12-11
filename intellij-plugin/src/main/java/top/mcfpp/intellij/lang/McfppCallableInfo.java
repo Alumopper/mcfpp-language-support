@@ -72,7 +72,13 @@ record McfppCallableInfo(@NotNull String signature, @NotNull List<TextRange> par
             int colon = McfppTypes.annotationOffset(parameter);
             if (colon < 0) continue;
             String actual = argumentType.apply(actuals.get(index));
-            if (actual != null) bound.putAll(GenericTypeArguments.fromResult(parameter.substring(colon + 1),
+            String formalType = McfppTypes.typeText(parameter.substring(colon + 1));
+            if (formalType != null && formalType.endsWith("?")) {
+                if ("null".equals(actual)) continue;
+                formalType = formalType.substring(0, formalType.length() - 1).stripTrailing();
+                if (actual != null && actual.endsWith("?")) actual = actual.substring(0, actual.length() - 1).stripTrailing();
+            }
+            if (actual != null) bound.putAll(GenericTypeArguments.fromResult(formalType,
                     McfppLiteralTypes.scalarBase(actual), required, bound, memberType));
         }
         String result = returnType();

@@ -192,7 +192,8 @@ internal class MCFPPCompletionHandler(private val workspace: MCFPPWorkspaceView)
         val receiverType = workspace.calls.resolveReceiverTypeAt(analysis, receiver, position) ?: return emptyList()
         val constant = workspace.calls.isConstantReceiver(analysis, receiver, position)
         return workspace.receiverMembers(analysis, receiver, receiverType, position)
-            .filter { it.kind != SymbolKind.Constructor && (constant || !it.requiresConstantReceiver) }
+            .filter { it.kind != SymbolKind.Constructor && (constant || !it.requiresConstantReceiver) &&
+                (!it.isFactoryMember() || workspace.factoryTypeReceiver(analysis, receiver, position)) }
             .map { symbol ->
                 symbolCompletion(symbol).apply {
                     val line = analysis.line(position.line)
@@ -253,7 +254,8 @@ internal class MCFPPCompletionHandler(private val workspace: MCFPPWorkspaceView)
         val beforeIdentifier = prefix.replace(IDENTIFIER_SUFFIX, "")
         val offset = MCFPPTextChanges.positionToOffset(analysis.text, position)
         val before = analysis.text.substring(0, offset - (prefix.length - beforeIdentifier.length))
-        if (top.mcfpp.language.CompletionScope.isTypeArgumentOrCast(before) ||
+        if (top.mcfpp.language.CompletionScope.isCallableParameterType(before) ||
+            top.mcfpp.language.CompletionScope.isTypeArgumentOrCast(before) ||
             '<' in before && MCFPPCallContextFinder.findCandidates(analysis.text, position).any { candidate ->
                 candidate.argumentGroup == MCFPPArgumentGroup.READ_ONLY &&
                     workspace.calls.resolveCallableSymbols(analysis, candidate, position).any { symbol ->
@@ -345,7 +347,7 @@ internal class MCFPPCompletionHandler(private val workspace: MCFPPWorkspaceView)
         displayName: String = symbol.name
     ): CompletionItem = CompletionItem(displayName).apply {
         kind = symbol.toCompletionKind()
-        if (IdentifierSyntax.isRepresentable(displayName)) insertText = IdentifierSyntax.sourceSpelling(displayName)
+        if (IdentifierSyntax.isRepresentable(displayName)) insertText = if (symbol.isFactoryMember()) "new" else IdentifierSyntax.sourceSpelling(displayName)
         detail = if (symbol.kind in setOf(SymbolKind.Function, SymbolKind.Method, SymbolKind.Constructor)) {
             buildSignatureLabel(symbol, displayName)
         } else {

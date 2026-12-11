@@ -36,7 +36,7 @@ public final class McfppTestLineMarker extends RunLineMarkerContributor implemen
                 McfppRunConfigurations.debugTest(file.getProject(),configuration.getParent(),id);
             }
         };
-        var render=new DumbAwareAction("Test (Render) "+id) {
+        var render=new DumbAwareAction("Run (Render) "+id) {
             @Override public void actionPerformed(@NotNull AnActionEvent event) {
                 McfppRunConfigurations.renderTest(file.getProject(),configuration.getParent(),id);
             }

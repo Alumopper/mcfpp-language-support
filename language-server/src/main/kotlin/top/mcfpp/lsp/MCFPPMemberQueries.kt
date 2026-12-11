@@ -46,6 +46,15 @@ internal fun MCFPPWorkspaceView.contextualEnumMembers(analysis: MCFPPDocumentAna
     return enumDeclaration(analysis, expected)?.let(::enumMembers).orEmpty()
 }
 
+internal fun MCFPPSymbol.isFactoryMember() = name == "new" && kind == SymbolKind.Method && isStatic && containerName != null
+
+internal fun MCFPPWorkspaceView.factoryTypeReceiver(analysis: MCFPPDocumentAnalysis, receiver: String, position: Position): Boolean {
+    val head = receiver.substringBefore('<').trim()
+    if (':' !in head) resolveLocalSymbol(analysis, head, position)?.let { return it.kind in TYPE_DEFINITION_SYMBOL_KINDS }
+    val namespace = head.substringBeforeLast(':', "").ifEmpty { null }
+    return resolveGlobalSymbol(analysis, head.substringAfterLast(':'), position, namespace)?.kind in TYPE_DEFINITION_SYMBOL_KINDS
+}
+
 internal fun MCFPPWorkspaceView.receiverMembers(analysis: MCFPPDocumentAnalysis, receiver: String, type: String, position: Position): List<MCFPPSymbol> {
     val owner = enumDeclaration(analysis, type)
     if (owner != null && enumDeclaration(analysis, receiver) == owner &&

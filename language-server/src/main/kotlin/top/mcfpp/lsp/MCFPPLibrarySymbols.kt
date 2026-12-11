@@ -68,9 +68,11 @@ internal fun librarySymbols(bytes: ByteArray, uri: String, standard: Boolean, so
             is LibraryType.Dependent -> dependentTypeName(model, model.syntax.node(type.syntax), ::qualifiedDeclarationName) ?: "any"
         }
     }
+    fun valueType(value: ValueDeclaration) =
+        typeName(value.type) + if (value.common.flags and DeclarationFlags.NULLABLE != 0L) "?" else ""
     fun parameters(readonly: List<DeclarationId>, normal: List<DeclarationId>) = (readonly + normal).mapNotNull { id ->
         (declarations.declaration(id) as? ValueDeclaration)?.let {
-            MCFPPFunctionParameter(it.common.name, typeName(it.type), it.defaultBody != null || it.frozen != null,
+            MCFPPFunctionParameter(it.common.name, valueType(it), it.defaultBody != null || it.frozen != null,
                 isReadOnly = id in readonly, resourceKind = it.resourceKind)
         }
     }
@@ -132,7 +134,7 @@ internal fun librarySymbols(bytes: ByteArray, uri: String, standard: Boolean, so
             is ValueDeclaration -> {
                 if (declaration.role !in setOf(ValueRole.MEMBER, ValueRole.GLOBAL)) return@mapIndexedNotNull null
                 kind = if (container == null) SymbolKind.Variable else SymbolKind.Field
-                type = typeName(declaration.type) + if (common.flags and DeclarationFlags.NULLABLE != 0L) "?" else ""
+                type = valueType(declaration)
             }
             is EnumDeclaration -> { kind = SymbolKind.Enum; type = name }
             is EnumMemberDeclaration -> {

@@ -129,6 +129,59 @@ public final class McfppValidationIssuesTest extends BasePlatformTestCase {
         assertTrue(myFixture.getFile().getText().contains("import library:Unused;"));
     }
 
+    public void testImportsUsedInTypeAnnotationsAndQualifiedUses() {
+        myFixture.addFileToProject("library.mcfpp", """
+                namespace library
+                data Parameter {}
+                data Optional {}
+                data Other {}
+                """);
+        myFixture.enableInspections(McfppUnusedImportInspection.class);
+        myFixture.configureByText(McfppFileType.INSTANCE, """
+                import library:Parameter
+                import library:Optional
+                import library:Other
+                func use(value: Parameter): library:Other {
+                    var field: Optional?
+                    return library:Other()
+                }
+                """);
+        ready();
+        assertEquals(List.of("import library:Other"), highlightedText("Unused import"));
+    }
+
+    public void testUnusedLocalVariablesAndTopLevelFunctions() {
+        myFixture.addFileToProject("mcfpp.toml", "schema=1\nnamespace=\"demo\"\nsourcePath=\"src\"\n");
+        var file = myFixture.addFileToProject("src/declarations.mcfpp", """
+                namespace demo
+                func usedElsewhere() {}
+                func usedViaAlias() {}
+                func deadFunction() { deadFunction() }
+                func commandTarget() {}
+                @Load
+                func boot() {
+                    /schedule function demo:command_target 1t replace
+                    var read = 1
+                    var deadLocal = 2
+                    var written = 0
+                    written = read
+                }
+                """);
+        myFixture.addFileToProject("src/caller.mcfpp", "namespace demo\n@Tick\nfunc tick() { usedElsewhere() }\n");
+        myFixture.addFileToProject("src/alias.mcfpp",
+                "namespace other\nimport demo:usedViaAlias as invoke\n@Tick\nfunc tick() { invoke() }\n");
+        myFixture.enableInspections(McfppUnusedDeclarationInspection.class);
+        myFixture.configureFromExistingVirtualFile(file.getVirtualFile());
+        ready();
+        assertEquals(List.of("deadFunction"), highlightedText("Unused function"));
+        assertEquals(List.of("deadLocal", "written"), highlightedText("Unused variable"));
+    }
+
+    private List<String> highlightedText(String message) {
+        return myFixture.doHighlighting().stream().filter(info -> message.equals(info.getDescription()))
+                .map(info -> myFixture.getFile().getText().substring(info.getStartOffset(), info.getEndOffset())).toList();
+    }
+
     public void testInactiveBranchesAreDimmedAndCollapsedAndRefreshWithConfiguration() throws Exception {
         var config = myFixture.addFileToProject("mcfpp.json", "{\"version\":\"26.3\"}");
         var source = myFixture.addFileToProject("src/versions.mcfpp", """

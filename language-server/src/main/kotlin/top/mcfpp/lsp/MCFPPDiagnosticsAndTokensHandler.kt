@@ -7,6 +7,7 @@ import org.eclipse.lsp4j.SemanticTokens
 import org.eclipse.lsp4j.SemanticTokensRangeParams
 import org.eclipse.lsp4j.SymbolKind
 import org.eclipse.lsp4j.jsonrpc.messages.Either
+import top.mcfpp.language.ReferenceDiagnostics
 
 private data class SemanticRangeKey(val line: Int, val character: Int, val endLine: Int, val endCharacter: Int)
 private data class UndefinedReferenceKey(val name: String, val line: Int, val character: Int)
@@ -33,7 +34,6 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
 
     fun collectDiagnostics(document: MCFPPDocumentAnalysis, checkCurrent: () -> Unit = {}): List<Diagnostic> {
         val diagnostics = mutableListOf<Diagnostic>()
-        diagnostics += document.parserDiagnostics
         diagnostics += workspace.annotations.diagnostics(document)
         document.symbols.filterNot { it.kind == SymbolKind.EnumMember }
             .groupBy(::duplicateDeclarationKey)
@@ -51,13 +51,17 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
             }
 
         val inheritance = MCFPPTemplateInheritance(workspace, document).diagnostics()
-        diagnostics += collectUndefinedVariableDiagnostics(document, checkCurrent).filterNot { reference ->
+        checkCurrent()
+        val typeDiagnostics = collectTypeDiagnostics(document)
+        val specificMembers = typeDiagnostics.asSequence()
+            .filter { it.code?.left == ReferenceDiagnostics.UNKNOWN_MEMBER }.map { it.range.start }.toSet()
+        diagnostics += collectUnresolvedReferences(document, specificMembers, checkCurrent).filterNot { reference ->
             inheritance.any { containsPosition(it.range, reference.range.start) }
         }
         diagnostics += inheritance
         diagnostics += collectInaccessibleMemberDiagnostics(document, checkCurrent)
-        checkCurrent()
-        diagnostics += collectTypeDiagnostics(document)
+        diagnostics += collectMissingFactoryDiagnostics(document, checkCurrent)
+        diagnostics += typeDiagnostics
         diagnostics += workspace.enumCallableDiagnostics(document)
         diagnostics += workspace.nbtTypeArgumentDiagnostics(document)
         diagnostics += workspace.resources.diagnostics(document)
@@ -69,7 +73,12 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
             }
         }
 
-        return diagnostics
+        return document.parserDiagnostics + diagnostics.filterNot { problem ->
+            document.recoveryRanges.any { affected ->
+                isBeforeOrEqual(affected.start, problem.range.start) &&
+                    isBeforeOrEqual(problem.range.end, affected.end)
+            }
+        }
     }
 
     private fun semanticTokenEntries(analysis: MCFPPDocumentAnalysis): List<SemanticTokenEntry> {
@@ -174,22 +183,28 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
         symbol.topLevel, parameterSignatureKey(symbol)
     )
 
-    private fun collectUndefinedVariableDiagnostics(document: MCFPPDocumentAnalysis, checkCurrent: () -> Unit): List<Diagnostic> {
+    private fun collectUnresolvedReferences(
+        document: MCFPPDocumentAnalysis, specificMembers: Set<org.eclipse.lsp4j.Position>, checkCurrent: () -> Unit
+    ): List<Diagnostic> {
         return document.referenceOccurrencesByName.values
             .asSequence()
             .flatten()
             .onEach { checkCurrent() }
+            .filterNot { it.range.start in specificMembers }
             .filter { shouldCheckUndefinedReference(document, it) }
             .filterNot { isReferenceResolved(document, it) }
             .distinctBy { UndefinedReferenceKey(it.name, it.range.start.line, it.range.start.character) }
             .map {
+                val receiver = document.receiverBefore(it.range.end)
+                val owner = receiver?.let { source -> workspace.calls.resolveReceiverTypeAt(document, source, it.range.start) }
+                if (owner != null) return@map unresolvedMember(it.range, "Type `$owner` has no member `${it.name}`")
                 val spelling = it.namespaceQualifier?.let { qualifier -> "$qualifier:${it.name}" } ?: it.name
                 Diagnostic(
                     it.range,
                     "Undefined symbol `$spelling`",
                     DiagnosticSeverity.Error,
                     "mcfpp"
-                ).apply { setCode("mcfpp.undefined-symbol") }
+                ).apply { setCode(ReferenceDiagnostics.UNDEFINED_SYMBOL) }
             }.toList()
     }
 
@@ -226,6 +241,33 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
             .toList()
     }
 
+    private fun collectMissingFactoryDiagnostics(document: MCFPPDocumentAnalysis, checkCurrent: () -> Unit): List<Diagnostic> {
+        return document.referenceOccurrencesByName.values
+            .asSequence()
+            .flatten()
+            .onEach { checkCurrent() }
+            .filter { shouldCheckUndefinedReference(document, it) && isMissingFactoryCall(document, it) }
+            .distinctBy { UndefinedReferenceKey(it.name, it.range.start.line, it.range.start.character) }
+            .map {
+                val spelling = it.namespaceQualifier?.let { qualifier -> "$qualifier:${it.name}" } ?: it.name
+                Diagnostic(
+                    it.range,
+                    "Type `$spelling` has no factory `new(...)` or default zero-argument factory",
+                    DiagnosticSeverity.Error,
+                    "mcfpp"
+                ).apply { setCode("mcfpp.missing-factory") }
+            }.toList()
+    }
+
+    private fun isMissingFactoryCall(document: MCFPPDocumentAnalysis, reference: MCFPPReferenceOccurrence): Boolean {
+        if (!reference.isCall || document.receiverBefore(reference.range.end) != null) return false
+        if (workspace.resolveReferenceOccurrence(document, reference) != null) return false
+        val type = workspace.resolveGlobalSymbol(document, reference.name, reference.range.start, reference.namespaceQualifier)
+            ?.takeIf { it.kind in TYPE_DEFINITION_SYMBOL_KINDS } ?: return false
+        return workspace.memberSymbolsForType(document, type.name)
+            .none { it.kind == SymbolKind.Constructor && it.name == type.name }
+    }
+
     private fun isReferenceResolved(document: MCFPPDocumentAnalysis, reference: MCFPPReferenceOccurrence): Boolean {
         if (workspace.resolveReferenceOccurrence(document, reference) != null) {
             return true
@@ -240,8 +282,7 @@ internal class MCFPPDiagnosticsAndTokensHandler(private val workspace: MCFPPWork
         }
         if (reference.isCall && workspace.resolveGlobalSymbol(document, reference.name, reference.range.start, reference.namespaceQualifier)
                 ?.kind in TYPE_DEFINITION_SYMBOL_KINDS) {
-            return workspace.memberSymbolsForType(document, reference.name)
-                .any { it.kind == SymbolKind.Constructor && it.name == reference.name }
+            return true
         }
         return false
     }

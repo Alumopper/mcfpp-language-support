@@ -137,6 +137,9 @@ internal object MCFPPCallContextFinder {
 
         val beforeName = skipWhitespaceBackward(text, start - 1)
         val separator = text.getOrNull(beforeName)?.takeIf { it == '.' || it == ':' }
+        if (spelling == "new" && separator != '.') {
+            return null
+        }
         val qualifier = separator?.let {
             if (it == '.') return@let top.mcfpp.language.MemberExpressions.receiverBefore(text, beforeName)
             var qualifierEnd = skipWhitespaceBackward(text, beforeName - 1) + 1
