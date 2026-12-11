@@ -14,6 +14,9 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        if (gradle.startParameter.isOffline) {
+            mavenLocal { content { includeModule("org.tomlj", "tomlj") } }
+        }
         mavenCentral()
         intellijPlatform {
             defaultRepositories()

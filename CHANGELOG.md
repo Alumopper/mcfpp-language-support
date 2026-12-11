@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.7.0 — 2026-12-12
+
+- Bundle MCFPP 0.2.0 in the IDEA plugin and use its language model in the standalone language server.
+- Resolve vanilla pack dependencies and improve completion and diagnostics for vectors, enums, annotations and NBT projections.
+- Add Minecraft shader editing to IDEA, including highlighting, completion and navigation.
+- Update source test support and the bundled Datapack Sandbox CLI in IDEA.
+- Isolate the TOML parser's ANTLR runtime to prevent version warnings when opening a project.
+- Report the server version during LSP initialization. Clients using the shared inspection mode can request fixes for unused imports and missing declarations.
+
 ## v0.6.3 — 2026-11-28
 
 - Update IDEA and the standalone LSP for compiler preview `26m11a`, including resource argument completion, documentation navigation and MNI macro resolution.

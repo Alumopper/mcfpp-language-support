@@ -10,7 +10,7 @@ Version 0.5.1 corrects whitespace diagnostics, closing-brace Enter indentation a
 
 - All LSP-backed MCFPP diagnostics, completion, navigation, symbols, formatting, refactoring, hints, and semantic highlighting
 - Immediate lexical and semantic highlighting for declarations, types, functions, variables, commands, selectors, annotations, documentation, and literals
-- Datapack Sandbox 1.1.0-powered completion for raw Minecraft command lines, including exact nested replacement ranges for selectors, NBT, text components, resources, and version-scoped command trees
+- Minecraft command completion using the bundled Datapack Sandbox CLI, including selectors, NBT, text components, resources and command trees for each target version
 - Target-selector-aware autopopup on `@`, `[`, `,`, `=` and `:`, with prioritized icons and distinct labels for selectors, selector fields, command branches, blocks, items, entities, resources, and values
 - First-class vanilla `.mcfunction` editing with DPS completion and diagnostics, line comments, function macros, and the same exact replacement behavior as embedded MCFPP commands
 - Path-sensitive vanilla datapack JSON completion and validation for `pack.mcmeta`, tags, advancements, recipes, predicates, loot tables, item modifiers, and data-driven registries through IDEA's optional JSON module

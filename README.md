@@ -1,5 +1,7 @@
 # MCFPP Language Support
 
+[Download the IDEA plugin and standalone LSP](https://github.com/Alumopper/mcfpp-language-support/releases/latest) · [MCFPP compiler](https://github.com/MinecraftFunctionPlusPlus/MCFPP/releases/latest)
+
 > Preview software: the language server and editor integrations are under active development. Please report reproducible issues through GitHub Issues.
 
 This repository provides an MCFPP language server built with Kotlin, ANTLR 4, and LSP4J, together with the IntelliJ IDEA plugin. Language behavior follows the [MCFPP documentation](https://www.mcfpp.top/) and the compiler grammar.

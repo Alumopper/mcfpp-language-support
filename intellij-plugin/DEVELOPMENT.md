@@ -2,7 +2,7 @@
 
 ## 安装与工具
 
-在 **Settings → Plugins → 齿轮 → Install Plugin from Disk** 中选择 `build/distributions/mcfpp-intellij-0.6.2.zip`，重启 IDEA。
+在 **Settings → Plugins → 齿轮 → Install Plugin from Disk** 中选择 `build/distributions/mcfpp-intellij-0.7.0.zip`，重启 IDEA。
 
 本次修复、实际检查和安装包指纹见 [0.5.1 开发体验修复](FEEDBACK-0.5.1.md)；此前的完整流程记录见 [0.5.0 验收记录](ACCEPTANCE.md)。
 
@@ -14,7 +14,7 @@
 
 打开 **Settings → Tools → MCFPP**。通常自动发现项目 SDK、已登记的 JDK 和 PATH 中的 Node；也可指定 JDK 25、Node、命令服务 Java、外部 CLI JAR、Prettier 包目录和 Linter 包目录。默认使用内置工具。安装包内 `toolchain/toolchain.json` 记录版本及 CLI、LSP、格式化工具的 SHA-256；构建时校验 CLI 与 LSP 使用同一编译器。
 
-开发编译器 API 时，可把工程的 **Compiler JAR** 指向编译器 checkout 的 `build/libs/MCFPP-0.1.0.jar`。`shadowJar` 会把 CLI 和编辑器 API 目录一起打进 JAR。产物更新后，点击 **MCFPP** 工具窗口标题栏里的 **Reload MCFPP API**，重启当前工程的 MCFPP 语言服务并刷新补全、参数提示和诊断。更改编入标准库的 `.mcfpp` 声明时，先为目标 Minecraft 版本重新生成标准库。
+开发编译器 API 时，可把工程的 **Compiler JAR** 指向编译器 checkout 的 `build/libs/MCFPP-0.2.0.jar`。`shadowJar` 会把 CLI 和编辑器 API 目录一起打进 JAR。产物更新后，点击 **MCFPP** 工具窗口标题栏里的 **Reload MCFPP API**，重启当前工程的 MCFPP 语言服务并刷新补全、参数提示和诊断。更改编入标准库的 `.mcfpp` 声明时，先为目标 Minecraft 版本重新生成标准库。
 
 ## 创建工程
 

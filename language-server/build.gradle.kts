@@ -11,10 +11,15 @@ plugins {
 }
 
 group = "top.mcfpp"
-version = "1.0-SNAPSHOT"
+version = "0.7.0"
 
 repositories {
-    mavenLocal { content { includeGroup("moe.afox.mcfpm") } }
+    mavenLocal {
+        content {
+            includeGroup("moe.afox.mcfpm")
+            if (gradle.startParameter.isOffline) includeModule("org.tomlj", "tomlj")
+        }
+    }
     mavenCentral()
     maven("https://nexus.mcfpp.top/repository/maven-public/")
     maven("https://jitpack.io")
@@ -24,7 +29,7 @@ repositories {
 }
 
 val lsp4jVersion = "0.22.0"
-val compilerVersion = "0.1.0"
+val compilerVersion = "0.2.0"
 val compiler = "top.mcfpp:mcfpp:$compilerVersion"
 val compilerArtifacts = configurations.dependencyScope("compilerArtifacts")
 
@@ -46,7 +51,8 @@ dependencies {
     implementation("top.mcfpp:mcfpp-library-model:$compilerVersion")
     implementation("org.eclipse.lsp4j:org.eclipse.lsp4j:$lsp4jVersion")
     implementation("org.eclipse.lsp4j:org.eclipse.lsp4j.jsonrpc:$lsp4jVersion")
-    implementation("org.tomlj:tomlj:1.1.1")
+    // TomlJ's all JAR keeps its generated parser on its own ANTLR runtime.
+    implementation("org.tomlj:tomlj:1.1.1:all") { isTransitive = false }
     implementation("org.slf4j:slf4j-simple:2.0.9")
     add(compilerArtifacts.name, compiler)
 
@@ -171,6 +177,8 @@ fun ShadowJar.configureServerShadowJar(fileName: String, includeStdlibIndex: Boo
     }
     manifest {
         attributes["Main-Class"] = application.mainClass.get()
+        attributes["Implementation-Version"] = project.version.toString()
+        attributes["Mcfpp-Compiler-Version"] = compilerVersion
         attributes["Multi-Release"] = "true"
     }
     mergeServiceFiles()

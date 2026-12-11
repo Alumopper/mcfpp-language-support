@@ -10,6 +10,7 @@ import org.eclipse.lsp4j.InlayHintRegistrationOptions
 import org.eclipse.lsp4j.RenameOptions
 import org.eclipse.lsp4j.SaveOptions
 import org.eclipse.lsp4j.ServerCapabilities
+import org.eclipse.lsp4j.ServerInfo
 import org.eclipse.lsp4j.SemanticTokensLegend
 import org.eclipse.lsp4j.SemanticTokensWithRegistrationOptions
 import org.eclipse.lsp4j.SignatureHelpOptions
@@ -102,7 +103,8 @@ class MCFPPLanguageServer @JvmOverloads constructor(internal val sourceInspectio
             supported = true
             setChangeNotifications(true)
         })
-        return CompletableFuture.completedFuture(InitializeResult(capabilities))
+        val info = ServerInfo("MCFPP Language Server", javaClass.`package`.implementationVersion)
+        return CompletableFuture.completedFuture(InitializeResult(capabilities, info))
     }
 
     override fun shutdown(): CompletableFuture<Any> {

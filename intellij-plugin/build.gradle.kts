@@ -10,10 +10,10 @@ plugins {
 }
 
 group = "top.mcfpp"
-version = "0.6.3"
+version = "0.7.0"
 
 val localIdeaPath = providers.gradleProperty("ideaLocalPath")
-val compilerVersion = "0.1.0"
+val compilerVersion = "0.2.0"
 val compilerArtifacts = configurations.dependencyScope("compilerArtifacts")
 val serverArtifacts = configurations.dependencyScope("serverArtifacts")
 
@@ -33,8 +33,9 @@ val languageServerJar = bundledArtifact("languageServerJar", "mcfpp-intellij-ser
 dependencies {
     implementation("top.mcfpp:mcfpp-syntax:$compilerVersion")
     add(compilerArtifacts.name, "top.mcfpp:mcfpp:$compilerVersion")
-    add(serverArtifacts.name, "top.mcfpp:mcfpp-language-server:1.0-SNAPSHOT")
-    implementation("org.tomlj:tomlj:1.1.1")
+    add(serverArtifacts.name, "top.mcfpp:mcfpp-language-server:${project.version}")
+    // Keep TomlJ's ANTLR runtime separate from the MCFPP grammar.
+    implementation("org.tomlj:tomlj:1.1.1:all") { isTransitive = false }
     implementation("org.commonmark:commonmark:0.24.0")
     intellijPlatform {
         if (localIdeaPath.isPresent) {
